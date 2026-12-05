@@ -31,6 +31,8 @@ pub struct Vic {
     badline: bool,
     ba_low: bool,
     rdy_low: bool,
+    sprite_sprite_collisions: u8,
+    sprite_data_collisions: u8,
     frame_complete: bool,
     framebuffer: Framebuffer,
 }
@@ -45,6 +47,8 @@ impl Vic {
             badline: false,
             ba_low: false,
             rdy_low: false,
+            sprite_sprite_collisions: 0,
+            sprite_data_collisions: 0,
             frame_complete: false,
             framebuffer: Framebuffer::new(),
         }
@@ -58,6 +62,8 @@ impl Vic {
         self.badline = false;
         self.ba_low = false;
         self.rdy_low = false;
+        self.sprite_sprite_collisions = 0;
+        self.sprite_data_collisions = 0;
         self.frame_complete = false;
         self.framebuffer.fill(0);
     }
@@ -70,7 +76,16 @@ impl Vic {
             }
             0x12 => self.raster as u8,
             0x19 => (self.regs[0x19] & 0x0F) | if self.irq() { 0x80 } else { 0 },
-            0x1E | 0x1F => 0,
+            0x1E => {
+                let value = self.sprite_sprite_collisions;
+                self.sprite_sprite_collisions = 0;
+                value
+            }
+            0x1F => {
+                let value = self.sprite_data_collisions;
+                self.sprite_data_collisions = 0;
+                value
+            }
             0x00..=0x2E => self.regs[reg],
             _ => 0xFF,
         }
@@ -85,6 +100,7 @@ impl Vic {
             }
             0x12 => self.regs[0x12] = value,
             0x19 => self.regs[0x19] &= !(value & 0x0F),
+            0x1E | 0x1F => {}
             0x00..=0x2E => self.regs[reg] = value,
             _ => {}
         }

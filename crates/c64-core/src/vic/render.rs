@@ -1,6 +1,7 @@
 //! Графический конвейер VIC-II: текстовый режим и режимы M3.
 
 use super::{border, sprites, Vic, VicBus, PALETTE};
+use crate::framebuffer::FB_WIDTH;
 
 pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     border::paint(vic, y);
@@ -12,11 +13,13 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let background = (vic.regs[0x21] & 0x0F) as usize;
     let den = vic.regs[0x11] & 0x10 != 0;
     if !den {
+        let mut foreground = [false; FB_WIDTH];
         for x in window.left..window.left + window.width {
             vic.framebuffer
                 .set(x as usize, y as usize, PALETTE[background]);
+            foreground[x as usize] = false;
         }
-        sprites::render(vic, y, bus);
+        sprites::render(vic, y, bus, &foreground);
         return;
     }
 
@@ -31,6 +34,7 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
     let line_in_char = ((y - window.top + window.yscroll) % 8) as u16;
     let row = ((y - window.top + window.yscroll) / 8) % window.rows;
+    let mut foreground = [false; FB_WIDTH];
 
     // В M3a невалидные режимы ECM+BMM и ECM+MCM выводят чёрные пиксели.
     let invalid = ecm && (bmm || mcm);
@@ -43,8 +47,8 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         let screen_byte = bus.ram[(screen_base as usize + screen_index) & 0xFFFF];
         let color_nibble = (bus.color_ram[screen_index & 0x3FF] & 0x0F) as usize;
 
-        let color_index = if invalid {
-            0
+        let (color_index, is_foreground) = if invalid {
+            (0, false)
         } else if !bmm {
             render_text_pixel(
                 vic,
@@ -70,11 +74,12 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
             )
         };
 
+        foreground[x as usize] = is_foreground;
         vic.framebuffer
             .set(x as usize, y as usize, PALETTE[color_index]);
     }
 
-    sprites::render(vic, y, bus);
+    sprites::render(vic, y, bus, &foreground);
 }
 
 fn render_text_pixel(
@@ -86,7 +91,7 @@ fn render_text_pixel(
     xpix: u16,
     ecm: bool,
     mcm: bool,
-) -> usize {
+) -> (usize, bool) {
     let background = (vic.regs[0x21] & 0x0F) as usize;
     let char_base = bus
         .bank_base
@@ -120,18 +125,20 @@ fn render_text_pixel(
 
     if mcm && color_nibble & 0x08 != 0 {
         let pair = (glyph >> (6 - (xpix / 2) * 2)) & 0x03;
-        match pair {
+        let foreground = pair >= 2;
+        let color = match pair {
             0 => ecm_background,
             1 => vic.regs[0x22] as usize & 0x0F,
             2 => vic.regs[0x23] as usize & 0x0F,
             _ => color_nibble & 0x07,
-        }
+        };
+        (color, foreground)
     } else {
         let bit = (glyph >> (7 - xpix)) & 1;
         if bit != 0 {
-            color_nibble & 0x0F
+            (color_nibble & 0x0F, true)
         } else {
-            ecm_background
+            (ecm_background, false)
         }
     }
 }
@@ -146,7 +153,7 @@ fn render_bitmap_pixel(
     xpix: u16,
     mcm: bool,
     background: usize,
-) -> usize {
+) -> (usize, bool) {
     let bitmap_addr = bitmap_base
         .wrapping_add((screen_index as u16) * 8)
         .wrapping_add(line_in_char);
@@ -154,18 +161,20 @@ fn render_bitmap_pixel(
 
     if mcm {
         let pair = (data >> (6 - (xpix / 2) * 2)) & 0x03;
-        match pair {
+        let foreground = pair >= 2;
+        let color = match pair {
             0 => background,
             1 => (screen_byte >> 4) as usize & 0x0F,
             2 => screen_byte as usize & 0x0F,
             _ => color_nibble,
-        }
+        };
+        (color, foreground)
     } else {
         let bit = (data >> (7 - xpix)) & 1;
         if bit != 0 {
-            (screen_byte >> 4) as usize & 0x0F
+            ((screen_byte >> 4) as usize & 0x0F, true)
         } else {
-            screen_byte as usize & 0x0F
+            (screen_byte as usize & 0x0F, false)
         }
     }
 }
