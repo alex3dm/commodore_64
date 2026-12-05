@@ -104,10 +104,10 @@ impl Cia {
             0x01 => self.port_value(self.prb, self.ddrb, self.input_b),
             0x02 => self.ddra,
             0x03 => self.ddrb,
-            0x04 => self.timer_a.latch as u8,
-            0x05 => (self.timer_a.latch >> 8) as u8,
-            0x06 => self.timer_b.latch as u8,
-            0x07 => (self.timer_b.latch >> 8) as u8,
+            0x04 => self.timer_a.counter as u8,
+            0x05 => (self.timer_a.counter >> 8) as u8,
+            0x06 => self.timer_b.counter as u8,
+            0x07 => (self.timer_b.counter >> 8) as u8,
             0x08 => {
                 if let Some(latched) = self.tod_latched.take() {
                     latched[0]
@@ -154,7 +154,13 @@ impl Cia {
             0x0A => self.tod_min = from_bcd(value) % 60,
             0x0B => self.tod_hr = from_bcd(value) % 24,
             0x0C => self.sdr = value,
-            0x0D => self.icr_mask = value & 0x1F,
+            0x0D => {
+                if value & 0x80 != 0 {
+                    self.icr_mask |= value & 0x1F;
+                } else {
+                    self.icr_mask &= !(value & 0x1F);
+                }
+            }
             0x0E => self.write_cra(value),
             0x0F => self.write_crb(value),
             _ => {}
@@ -172,8 +178,11 @@ impl Cia {
         let a_underflow = self.timer_a.tick();
         let b_underflow = match self.timer_b_inmode {
             0 => self.timer_b.tick(),
-            1 => a_underflow && self.timer_b.tick(),
-            _ => false,
+            // CNT не моделируется на M2; детерминированный fallback — такты CPU.
+            1 => self.timer_b.tick(),
+            2 => a_underflow && self.timer_b.tick(),
+            // CNT + Timer A: без CNT считаем underflow Timer A.
+            _ => a_underflow && self.timer_b.tick(),
         };
 
         if a_underflow {
@@ -339,16 +348,26 @@ mod tests {
     }
 
     #[test]
-    fn timer_b_mode1_counts_timer_a_underflows() {
+    fn timer_b_mode2_counts_timer_a_underflows() {
         let mut cia = Cia::new();
         cia.write(0x0D, 0x83); // маска A+B
         set_timer_a(&mut cia, 1, 0x11);
-        set_timer_b(&mut cia, 1, 0x31); // start + load + INMODE=1
+        set_timer_b(&mut cia, 1, 0x51); // start + load + INMODE=2 (Timer A)
 
         cia.tick();
         let value = cia.read(0x0D);
         assert_ne!(value & 0x01, 0, "A underflow: {value:02X}");
         assert_ne!(value & 0x02, 0, "B underflow: {value:02X}");
+    }
+
+    #[test]
+    fn timer_reads_return_current_counter() {
+        let mut cia = Cia::new();
+        set_timer_a(&mut cia, 0x1234, 0x11);
+        cia.tick();
+
+        assert_eq!(cia.read(0x04), 0x33, "TALO — текущий счётчик");
+        assert_eq!(cia.read(0x05), 0x12, "TAHI — текущий счётчик");
     }
 
     #[test]
@@ -413,13 +432,26 @@ mod tests {
         set_timer_a(&mut cia, 1, 0x11);
         cia.tick();
 
-        cia.write(0x0D, 0x04); // маска только TOD
+        cia.write(0x0D, 0x84); // бит 7=1: включить только TOD
         assert!(!cia.irq());
 
-        cia.write(0x0D, 0x01); // маска timer A
+        cia.write(0x0D, 0x81); // включить timer A
         assert!(cia.irq());
         let value = cia.read(0x0D);
         assert_ne!(value & 0x01, 0);
         assert!(!cia.irq());
+    }
+
+    #[test]
+    fn icr_write_clears_mask_when_bit7_is_clear() {
+        let mut cia = Cia::new();
+        set_timer_a(&mut cia, 1, 0x11);
+        cia.tick();
+
+        cia.write(0x0D, 0x81); // включить timer A
+        assert!(cia.irq());
+
+        cia.write(0x0D, 0x01); // бит 7=0: выключить timer A
+        assert!(!cia.irq(), "маска timer A должна сброситься");
     }
 }

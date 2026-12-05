@@ -23,13 +23,9 @@ fn screen_text(ram: &[u8; 65536]) -> String {
 #[test]
 fn boots_to_ready() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../roms");
-    let roms = match Roms::load_from_dir(&dir) {
-        Ok(roms) => roms,
-        Err(error) => {
-            eprintln!("пропуск boot-теста: {error}; положите ROM в roms/");
-            return;
-        }
-    };
+    let roms = Roms::load_from_dir(&dir).unwrap_or_else(|error| {
+        panic!("boot-тест требует ROM в roms/: {error}; положите kernal.rom, basic.rom, chargen.rom")
+    });
 
     let mut system = System::new(roms);
     for _ in 0..200 {
