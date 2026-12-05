@@ -1,6 +1,6 @@
 mod common;
 
-use c64_core::cpu::{Cpu6510, FLAG_I};
+use c64_core::cpu::{Cpu6510, FLAG_B, FLAG_I, FLAG_N, FLAG_U, FLAG_V, FLAG_Z};
 use common::{TestBus, run_one};
 
 #[test]
@@ -78,4 +78,370 @@ fn trace_records_executed_instructions() {
     assert_eq!(trace.len(), 2);
     assert_eq!((trace[0].pc, trace[0].opcode), (0x0200, 0xEA));
     assert_eq!((trace[1].pc, trace[1].opcode), (0x0201, 0xA9));
+}
+
+#[test]
+fn zp_index_wraps() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$90 ; LDA $80,X → читает $10 (не $00/$01: это порт CPU)
+    bus.ram[0x0010] = 0x77;
+    bus.load(0x0200, &[0xA2, 0x90, 0xB5, 0x80]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    assert_eq!(cpu.a(), 0x77);
+}
+
+#[test]
+fn absolute_x_without_page_cross_is_four_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; LDA $0400,X
+    bus.ram[0x0401] = 0x5A;
+    bus.load(0x0200, &[0xA2, 0x01, 0xBD, 0x00, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    assert_eq!(cpu.a(), 0x5A);
+}
+
+#[test]
+fn absolute_x_with_page_cross_is_five_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; LDA $04FF,X → $0500
+    bus.ram[0x0500] = 0x6B;
+    bus.load(0x0200, &[0xA2, 0x01, 0xBD, 0xFF, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(cpu.a(), 0x6B);
+}
+
+#[test]
+fn absolute_y_reads_value() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDY #$02 ; LDA $0400,Y
+    bus.ram[0x0402] = 0xB7;
+    bus.load(0x0200, &[0xA0, 0x02, 0xB9, 0x00, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    assert_eq!(cpu.a(), 0xB7);
+}
+
+#[test]
+fn indirect_x_reads_pointer() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$10 ; LDA ($20,X) → указатель $30/$31 → $0400
+    bus.ram[0x0030] = 0x00;
+    bus.ram[0x0031] = 0x04;
+    bus.ram[0x0400] = 0x44;
+    bus.load(0x0200, &[0xA2, 0x10, 0xA1, 0x20]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(cpu.a(), 0x44);
+}
+
+#[test]
+fn indirect_y_without_page_cross_is_five_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDY #$01 ; LDA ($20),Y
+    bus.ram[0x0020] = 0x00;
+    bus.ram[0x0021] = 0x04;
+    bus.ram[0x0401] = 0x55;
+    bus.load(0x0200, &[0xA0, 0x01, 0xB1, 0x20]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(cpu.a(), 0x55);
+}
+
+#[test]
+fn indirect_y_with_page_cross_is_six_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDY #$01 ; LDA ($20),Y, база $04FF → $0500
+    bus.ram[0x0020] = 0xFF;
+    bus.ram[0x0021] = 0x04;
+    bus.ram[0x0500] = 0x66;
+    bus.load(0x0200, &[0xA0, 0x01, 0xB1, 0x20]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(cpu.a(), 0x66);
+}
+
+#[test]
+fn sta_absolute_x_is_always_five_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; LDA #$33 ; STA $0300,X
+    bus.load(0x0200, &[0xA2, 0x01, 0xA9, 0x33, 0x9D, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(bus.ram[0x0301], 0x33);
+}
+
+#[test]
+fn sta_indirect_y_is_six_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDY #$01 ; LDA #$77 ; STA ($20),Y
+    bus.ram[0x0020] = 0x00;
+    bus.ram[0x0021] = 0x03;
+    bus.load(0x0200, &[0xA0, 0x01, 0xA9, 0x77, 0x91, 0x20]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(bus.ram[0x0301], 0x77);
+}
+
+#[test]
+fn transfers_copy_registers_and_set_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$80 ; TAX ; TXA ; TAY ; TYA
+    bus.load(0x0200, &[0xA9, 0x80, 0xAA, 0x8A, 0xA8, 0x98]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..5 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!((cpu.a(), cpu.x(), cpu.y()), (0x80, 0x80, 0x80));
+    assert_ne!(cpu.p() & FLAG_N, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn tsx_sets_flags_and_txs_does_not() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$80 ; TXS ; TSX
+    bus.load(0x0200, &[0xA2, 0x80, 0x9A, 0xBA]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.sp(), 0x80);
+    assert_eq!(cpu.x(), 0x80);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn pha_and_pla_roundtrip() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$FF ; TXS ; LDA #$12 ; PHA ; LDA #$00 ; PLA
+    bus.load(0x0200, &[0xA2, 0xFF, 0x9A, 0xA9, 0x12, 0x48, 0xA9, 0x00, 0x68]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // LDX
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // TXS
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // LDA #$12
+    assert_eq!(run_one(&mut cpu, &mut bus), 3); // PHA
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // LDA #$00
+    assert_eq!(run_one(&mut cpu, &mut bus), 4); // PLA
+    assert_eq!(cpu.a(), 0x12);
+    assert_eq!(cpu.sp(), 0xFF);
+    assert_eq!(bus.ram[0x01FF], 0x12);
+}
+
+#[test]
+fn php_pushes_break_and_unused_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0x08]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 3);
+    assert_ne!(bus.ram[0x01FD] & (FLAG_B | FLAG_U), 0);
+    assert_eq!(cpu.sp(), 0xFC);
+}
+
+#[test]
+fn plp_loads_status() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$40 ; PHA ; PLP
+    bus.load(0x0200, &[0xA9, 0x40, 0x48, 0x28]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_ne!(cpu.p() & FLAG_V, 0);
+}
+
+#[test]
+fn index_registers_increment_and_decrement_with_wrap() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$FF ; INX ; DEX ; LDY #$00 ; DEY ; INY
+    bus.load(0x0200, &[0xA2, 0xFF, 0xE8, 0xCA, 0xA0, 0x00, 0x88, 0xC8]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..6 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.x(), 0xFF);
+    assert_eq!(cpu.y(), 0x00);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn branch_taken_across_page_takes_four_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // $02F9 LDX #$02 ; $02FB DEX ; $02FC BNE +3 → $0301
+    bus.load(0x02F9, &[0xA2, 0x02, 0xCA, 0xD0, 0x03]);
+    bus.start(&mut cpu, 0x02F9);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    assert_eq!(cpu.pc(), 0x0301);
+}
+
+#[test]
+fn branch_not_taken_takes_two_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; DEX ; BNE +5
+    bus.load(0x0200, &[0xA2, 0x01, 0xCA, 0xD0, 0x05]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    assert_eq!(cpu.pc(), 0x0205);
+}
+
+#[test]
+fn all_branch_conditions_taken_and_not_taken() {
+    // (опкод, флаги, взято ли)
+    let cases = [
+        (0x10, 0x00, true),  // BPL
+        (0x10, 0x80, false),
+        (0x30, 0x80, true),  // BMI
+        (0x30, 0x00, false),
+        (0x50, 0x00, true),  // BVC
+        (0x50, 0x40, false),
+        (0x70, 0x40, true),  // BVS
+        (0x70, 0x00, false),
+        (0x90, 0x00, true),  // BCC
+        (0x90, 0x01, false),
+        (0xB0, 0x01, true),  // BCS
+        (0xB0, 0x00, false),
+        (0xD0, 0x00, true),  // BNE
+        (0xD0, 0x02, false),
+        (0xF0, 0x02, true),  // BEQ
+        (0xF0, 0x00, false),
+    ];
+
+    for (opcode, flags, taken) in cases {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        // LDA #flags ; PHA ; PLP ; <branch> +2 ; NOP ; NOP
+        let program = [0xA9, flags, 0x48, 0x28, opcode, 0x02, 0xEA, 0xEA];
+        bus.load(0x0200, &program);
+        bus.start(&mut cpu, 0x0200);
+        run_one(&mut cpu, &mut bus);
+        run_one(&mut cpu, &mut bus);
+        run_one(&mut cpu, &mut bus);
+        let ticks = run_one(&mut cpu, &mut bus);
+        assert_eq!(ticks, if taken { 3 } else { 2 }, "опкод {opcode:02X}");
+        assert_eq!(
+            cpu.pc(),
+            if taken { 0x0208 } else { 0x0206 },
+            "опкод {opcode:02X}"
+        );
+    }
+}
+
+#[test]
+fn backward_branch_loops() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // $0200 LDX #$03 ; $0202 DEX ; $0203 BNE $0202
+    bus.load(0x0200, &[0xA2, 0x03, 0xCA, 0xD0, 0xFD]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // DEX → 2
+    assert_eq!(run_one(&mut cpu, &mut bus), 3); // BNE taken
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // DEX → 1
+    assert_eq!(run_one(&mut cpu, &mut bus), 3); // BNE taken
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // DEX → 0
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // BNE not taken
+    assert_eq!(cpu.pc(), 0x0205);
+}
+
+#[test]
+fn jmp_indirect_page_bug() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x10FF] = 0x00;
+    bus.ram[0x1000] = 0x30;
+    bus.ram[0x1100] = 0x99;
+    bus.load(0x0200, &[0x6C, 0xFF, 0x10]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(cpu.pc(), 0x3000);
+}
+
+#[test]
+fn jsr_and_rts_roundtrip() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // JSR $0300; RTS — RTS возвращает на адрес после JSR, то есть $0203
+    bus.load(0x0200, &[0x20, 0x00, 0x03]);
+    bus.load(0x0300, &[0x60]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(cpu.pc(), 0x0300);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(cpu.pc(), 0x0203);
+}
+
+#[test]
+fn stx_and_sty_store_index_registers() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$11 ; LDY #$22 ; STX $20 ; STY $21
+    bus.load(0x0200, &[0xA2, 0x11, 0xA0, 0x22, 0x86, 0x20, 0x84, 0x21]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0020], 0x11);
+    assert_eq!(bus.ram[0x0021], 0x22);
+}
+
+#[test]
+fn stx_sty_zero_page_indexed() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; LDY #$01 ; STX $20,Y ; STY $30,X
+    bus.load(0x0200, &[0xA2, 0x01, 0xA0, 0x01, 0x96, 0x20, 0x94, 0x30]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0021], 0x01);
+    assert_eq!(bus.ram[0x0031], 0x01);
+}
+
+#[test]
+fn nop_preserves_registers_and_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$80 ; NOP
+    bus.load(0x0200, &[0xA9, 0x80, 0xEA]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    let before = (cpu.a(), cpu.x(), cpu.y(), cpu.sp(), cpu.p());
+    run_one(&mut cpu, &mut bus);
+    assert_eq!((cpu.a(), cpu.x(), cpu.y(), cpu.sp(), cpu.p()), before);
 }
