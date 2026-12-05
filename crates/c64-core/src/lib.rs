@@ -8,3 +8,5 @@
 pub mod bus;
 pub mod cpu;
 pub mod framebuffer;
+pub mod memory;
+pub mod roms;
