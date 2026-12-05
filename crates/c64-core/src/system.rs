@@ -122,6 +122,7 @@ impl System {
 
         self.cia1.tick();
         self.cia2.tick();
+        self.sid.tick();
         self.cycles += 1;
     }
 
@@ -173,5 +174,43 @@ impl System {
 
     pub fn cia1_mut(&mut self) -> &mut Cia {
         &mut self.cia1
+    }
+
+    pub fn cia2_mut(&mut self) -> &mut Cia {
+        &mut self.cia2
+    }
+
+    pub fn sid(&self) -> &Sid {
+        &self.sid
+    }
+
+    pub fn sid_mut(&mut self) -> &mut Sid {
+        &mut self.sid
+    }
+
+    /// Забирает накопленный звук 48 кГц; возвращает число новых сэмплов.
+    pub fn drain_audio(&mut self, out: &mut Vec<i16>) -> usize {
+        let before = out.len();
+        self.sid.drain_samples(out);
+        out.len() - before
+    }
+
+    /// Загружает небольшую программу в RAM и переводит на неё CPU.
+    ///
+    /// Это отладочный/демонстрационный путь: он обходит KERNAL и не меняет
+    /// банкирование. Программа должна лежать в обычной RAM.
+    pub fn load_program(&mut self, origin: u16, bytes: &[u8]) -> Result<(), String> {
+        if bytes.is_empty() {
+            return Err("пустая программа".into());
+        }
+        let start = origin as usize;
+        let end = start
+            .checked_add(bytes.len())
+            .filter(|&end| end <= 0x1_0000)
+            .ok_or_else(|| format!("программа не помещается в RAM: ${origin:04X}+{}", bytes.len()))?;
+
+        self.ram[start..end].copy_from_slice(bytes);
+        self.cpu.set_pc(origin);
+        Ok(())
     }
 }

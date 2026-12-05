@@ -431,6 +431,16 @@ impl Cpu6510 {
         self.pc
     }
 
+    /// Отладочный/демонстрационный переход: начинает новую инструкцию
+    /// с указанного адреса, сбрасывая незавершённую. Такты не меняются.
+    pub fn set_pc(&mut self, pc: u16) {
+        self.pc = pc;
+        self.op = None;
+        self.phase = 0;
+        self.interrupt = None;
+        self.int_phase = 0;
+    }
+
     pub fn p(&self) -> u8 {
         self.p
     }
