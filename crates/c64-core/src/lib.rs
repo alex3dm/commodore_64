@@ -11,3 +11,5 @@ pub mod cpu;
 pub mod framebuffer;
 pub mod memory;
 pub mod roms;
+pub mod sid;
+pub mod vic;
