@@ -8,6 +8,7 @@
 pub mod bus;
 pub mod cia;
 pub mod cpu;
+pub mod cart;
 pub mod framebuffer;
 pub mod keyboard;
 pub mod memory;
