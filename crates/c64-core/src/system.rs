@@ -1,0 +1,142 @@
+//! Машина C64: CPU, память, VIC, SID и CIA на общем такте.
+
+use crate::bus::CpuBus;
+use crate::cia::Cia;
+use crate::cpu::Cpu6510;
+use crate::framebuffer::Framebuffer;
+use crate::roms::Roms;
+use crate::sid::Sid;
+use crate::vic::{Vic, VicBus};
+
+/// Полный PAL-кадр: 63 цикла × 312 строк.
+pub const FRAME_CYCLES: u64 = 19_656;
+
+pub struct System {
+    cpu: Cpu6510,
+    ram: Box<[u8; 65536]>,
+    color_ram: Box<[u8; 1024]>,
+    roms: Roms,
+    vic: Vic,
+    sid: Sid,
+    cia1: Cia,
+    cia2: Cia,
+    cycles: u64,
+    prev_cia2_irq: bool,
+}
+
+impl System {
+    pub fn new(roms: Roms) -> Self {
+        let mut ram = Box::new([0u8; 65536]);
+        let mut seed = 0x1234_5678u32;
+        for byte in ram.iter_mut() {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *byte = seed as u8;
+        }
+
+        let mut system = Self {
+            cpu: Cpu6510::new(),
+            ram,
+            color_ram: Box::new([0u8; 1024]),
+            roms,
+            vic: Vic::new(),
+            sid: Sid::new(),
+            cia1: Cia::new(),
+            cia2: Cia::new(),
+            cycles: 0,
+            prev_cia2_irq: false,
+        };
+        system.reset();
+        system
+    }
+
+    pub fn reset(&mut self) {
+        self.vic.reset();
+        self.sid.reset();
+        self.cia1.reset();
+        self.cia2.reset();
+        self.cycles = 0;
+        self.prev_cia2_irq = false;
+
+        // На сбросе KERNAL должен быть виден независимо от прежнего банка.
+        let mut bus = CpuBus {
+            ram: &mut *self.ram,
+            color_ram: &mut *self.color_ram,
+            roms: &self.roms,
+            vic: &mut self.vic,
+            sid: &mut self.sid,
+            cia1: &mut self.cia1,
+            cia2: &mut self.cia2,
+            cpu_port: 0x37,
+        };
+        self.cpu.reset(&mut bus);
+    }
+
+    pub fn tick(&mut self) {
+        let irq = self.vic.irq() || self.cia1.irq();
+        self.cpu.set_irq(irq);
+
+        let cia2_irq = self.cia2.irq();
+        if cia2_irq && !self.prev_cia2_irq {
+            self.cpu.pulse_nmi();
+        }
+        self.prev_cia2_irq = cia2_irq;
+
+        let cpu_port = self.cpu.port_value();
+        {
+            let mut bus = CpuBus {
+                ram: &mut *self.ram,
+                color_ram: &mut *self.color_ram,
+                roms: &self.roms,
+                vic: &mut self.vic,
+                sid: &mut self.sid,
+                cia1: &mut self.cia1,
+                cia2: &mut self.cia2,
+                cpu_port,
+            };
+            self.cpu.tick(&mut bus);
+        }
+
+        let bank_base = ((!self.cia2.port_a() & 0x03) as u16) << 14;
+        {
+            let mut vic_bus = VicBus {
+                ram: &self.ram,
+                color_ram: &self.color_ram,
+                chargen: &self.roms.chargen,
+                bank_base,
+            };
+            self.vic.tick(&mut vic_bus);
+        }
+
+        self.cia1.tick();
+        self.cia2.tick();
+        self.cycles += 1;
+    }
+
+    pub fn run_cycles(&mut self, n: u64) {
+        for _ in 0..n {
+            self.tick();
+        }
+    }
+
+    pub fn run_frame(&mut self) {
+        self.run_cycles(FRAME_CYCLES);
+    }
+
+    pub fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    pub fn ram(&self) -> &[u8; 65536] {
+        &self.ram
+    }
+
+    pub fn framebuffer(&self) -> &Framebuffer {
+        self.vic.framebuffer()
+    }
+
+    pub fn cpu_pc(&self) -> u16 {
+        self.cpu.pc()
+    }
+}
