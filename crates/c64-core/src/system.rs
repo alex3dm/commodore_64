@@ -1,6 +1,7 @@
 //! Машина C64: CPU, память, VIC, SID и CIA на общем такте.
 
 use crate::bus::CpuBus;
+use crate::cart::Cart;
 use crate::cia::Cia;
 use crate::cpu::Cpu6510;
 use crate::framebuffer::Framebuffer;
@@ -22,12 +23,17 @@ pub struct System {
     cia1: Cia,
     cia2: Cia,
     keyboard: Keyboard,
+    cart: Option<Cart>,
     cycles: u64,
     prev_cia2_irq: bool,
 }
 
 impl System {
     pub fn new(roms: Roms) -> Self {
+        Self::new_with_cart(roms, None)
+    }
+
+    pub fn new_with_cart(roms: Roms, cart: Option<Cart>) -> Self {
         let mut ram = Box::new([0u8; 65536]);
         let mut seed = 0x1234_5678u32;
         for byte in ram.iter_mut() {
@@ -47,6 +53,7 @@ impl System {
             cia1: Cia::new(),
             cia2: Cia::new(),
             keyboard: Keyboard::new(),
+            cart,
             cycles: 0,
             prev_cia2_irq: false,
         };
@@ -73,6 +80,7 @@ impl System {
             cia1: &mut self.cia1,
             cia2: &mut self.cia2,
             cpu_port: 0x37,
+            cart: self.cart.as_ref(),
         };
         self.cpu.reset(&mut bus);
     }
@@ -105,6 +113,7 @@ impl System {
                 cia1: &mut self.cia1,
                 cia2: &mut self.cia2,
                 cpu_port,
+                cart: self.cart.as_ref(),
             };
             self.cpu.tick(&mut bus);
         }
@@ -178,6 +187,10 @@ impl System {
 
     pub fn cia2_mut(&mut self) -> &mut Cia {
         &mut self.cia2
+    }
+
+    pub fn cart(&self) -> Option<&Cart> {
+        self.cart.as_ref()
     }
 
     pub fn sid(&self) -> &Sid {

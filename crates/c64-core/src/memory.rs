@@ -8,6 +8,9 @@ pub enum CpuRegion {
     KernalRom,
     CharRom,
     Io,
+    CartLow,
+    CartHigh,
+    OpenBus,
 }
 
 /// Устройство внутри видимого I/O-окна $D000–$DFFF.
@@ -21,11 +24,42 @@ pub enum IoRegion {
     Unmapped,
 }
 
-/// Банкинг PLA. Биты порта: LORAM=$01, HIRAM=$02, CHAREN=$04.
+/// Банкинг PLA без картриджа. Биты порта: LORAM=$01, HIRAM=$02, CHAREN=$04.
 pub fn decode_cpu(addr: u16, port: u8) -> CpuRegion {
+    decode_cpu_lines(addr, port, true, true)
+}
+
+/// Банкинг PLA с учётом линий картриджа.
+///
+/// `game`/`exrom` — высокий уровень линии: `true` = неактивна. Активные
+/// линии задают Normal 8K (EXROM низкая, GAME высокая), Normal 16K (обе
+/// низкие) и Ultimax (EXROM высокая, GAME низкая).
+pub fn decode_cpu_lines(addr: u16, port: u8, game: bool, exrom: bool) -> CpuRegion {
     let loran = port & 0x01 != 0;
     let hiram = port & 0x02 != 0;
     let charen = port & 0x04 != 0;
+
+    if !game && exrom {
+        // Ultimax: внутренняя RAM только $0000–$0FFF, остальное — ROM
+        // картриджа, I/O или open bus.
+        return match addr {
+            0x0000..=0x0FFF => CpuRegion::Ram,
+            0x8000..=0x9FFF => CpuRegion::CartLow,
+            0xD000..=0xDFFF => CpuRegion::Io,
+            0xE000..=0xFFFF => CpuRegion::CartHigh,
+            _ => CpuRegion::OpenBus,
+        };
+    }
+
+    if !exrom {
+        let cart16 = !game;
+        if (0x8000..=0x9FFF).contains(&addr) && loran && hiram {
+            return CpuRegion::CartLow;
+        }
+        if cart16 && (0xA000..=0xBFFF).contains(&addr) && hiram {
+            return CpuRegion::CartHigh;
+        }
+    }
 
     match addr {
         0xA000..=0xBFFF if loran && hiram => CpuRegion::BasicRom,
@@ -70,6 +104,81 @@ mod tests {
             assert_eq!(decode_cpu(0xD000, port), d, "D000 port {port:02X}");
             assert_eq!(decode_cpu(0xE000, port), e, "E000 port {port:02X}");
         }
+    }
+
+    #[test]
+    fn eight_k_cart_maps_roml_and_keeps_basic() {
+        // GAME=1, EXROM=0
+        assert_eq!(
+            decode_cpu_lines(0x8000, 0x37, true, false),
+            CpuRegion::CartLow
+        );
+        assert_eq!(
+            decode_cpu_lines(0xA000, 0x37, true, false),
+            CpuRegion::BasicRom
+        );
+        assert_eq!(
+            decode_cpu_lines(0xE000, 0x37, true, false),
+            CpuRegion::KernalRom
+        );
+        assert_eq!(
+            decode_cpu_lines(0x8000, 0x30, true, false),
+            CpuRegion::Ram
+        );
+    }
+
+    #[test]
+    fn sixteen_k_cart_replaces_basic() {
+        // GAME=0, EXROM=0
+        assert_eq!(
+            decode_cpu_lines(0x8000, 0x37, false, false),
+            CpuRegion::CartLow
+        );
+        assert_eq!(
+            decode_cpu_lines(0xA000, 0x37, false, false),
+            CpuRegion::CartHigh
+        );
+        assert_eq!(
+            decode_cpu_lines(0xA000, 0x35, false, false),
+            CpuRegion::Ram
+        );
+        assert_eq!(
+            decode_cpu_lines(0xA000, 0x32, false, false),
+            CpuRegion::CartHigh
+        );
+        assert_eq!(
+            decode_cpu_lines(0xE000, 0x37, false, false),
+            CpuRegion::KernalRom
+        );
+    }
+
+    #[test]
+    fn ultimax_maps_roml_romh_and_open_bus() {
+        // GAME=0, EXROM=1
+        assert_eq!(
+            decode_cpu_lines(0x0400, 0x37, false, true),
+            CpuRegion::Ram
+        );
+        assert_eq!(
+            decode_cpu_lines(0x1000, 0x37, false, true),
+            CpuRegion::OpenBus
+        );
+        assert_eq!(
+            decode_cpu_lines(0x8000, 0x37, false, true),
+            CpuRegion::CartLow
+        );
+        assert_eq!(
+            decode_cpu_lines(0xA000, 0x37, false, true),
+            CpuRegion::OpenBus
+        );
+        assert_eq!(
+            decode_cpu_lines(0xD000, 0x33, false, true),
+            CpuRegion::Io
+        );
+        assert_eq!(
+            decode_cpu_lines(0xE000, 0x33, false, true),
+            CpuRegion::CartHigh
+        );
     }
 
     #[test]

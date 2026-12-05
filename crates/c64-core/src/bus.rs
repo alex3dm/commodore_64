@@ -4,8 +4,9 @@
 //! Он просто делает одно обращение за такт, а маршрутизацией занимается
 //! реализация шины.
 
+use crate::cart::Cart;
 use crate::cia::Cia;
-use crate::memory::{decode_cpu, decode_io, CpuRegion, IoRegion};
+use crate::memory::{decode_cpu_lines, decode_io, CpuRegion, IoRegion};
 use crate::roms::Roms;
 use crate::sid::Sid;
 use crate::vic::Vic;
@@ -26,15 +27,23 @@ pub struct CpuBus<'a> {
     pub cia1: &'a mut Cia,
     pub cia2: &'a mut Cia,
     pub cpu_port: u8,
+    pub cart: Option<&'a Cart>,
 }
 
 impl Bus for CpuBus<'_> {
     fn read(&mut self, addr: u16) -> u8 {
-        match decode_cpu(addr, self.cpu_port) {
+        let (game, exrom) = self
+            .cart
+            .map(|cart| (cart.game(), cart.exrom()))
+            .unwrap_or((true, true));
+        match decode_cpu_lines(addr, self.cpu_port, game, exrom) {
             CpuRegion::Ram => self.ram[addr as usize],
             CpuRegion::BasicRom => self.roms.basic[(addr - 0xA000) as usize],
             CpuRegion::KernalRom => self.roms.kernal[(addr - 0xE000) as usize],
             CpuRegion::CharRom => self.roms.chargen[(addr - 0xD000) as usize],
+            CpuRegion::CartLow => self.cart.map_or(0xFF, |cart| cart.read_low(addr)),
+            CpuRegion::CartHigh => self.cart.map_or(0xFF, |cart| cart.read_high(addr)),
+            CpuRegion::OpenBus => 0xFF,
             CpuRegion::Io => match decode_io(addr) {
                 IoRegion::Vic => self.vic.read_register(addr),
                 IoRegion::Sid => self.sid.read((addr & 0x1F) as u8),
@@ -49,7 +58,11 @@ impl Bus for CpuBus<'_> {
     }
 
     fn write(&mut self, addr: u16, value: u8) {
-        match decode_cpu(addr, self.cpu_port) {
+        let (game, exrom) = self
+            .cart
+            .map(|cart| (cart.game(), cart.exrom()))
+            .unwrap_or((true, true));
+        match decode_cpu_lines(addr, self.cpu_port, game, exrom) {
             CpuRegion::Ram
             | CpuRegion::BasicRom
             | CpuRegion::KernalRom
@@ -57,6 +70,14 @@ impl Bus for CpuBus<'_> {
                 // Под ROM и CHARGEN всегда лежит RAM.
                 self.ram[addr as usize] = value;
             }
+            CpuRegion::CartLow | CpuRegion::CartHigh => {
+                // В Normal 8K/16K под ROM лежит RAM; в Ultimax запись
+                // уходит в картридж и внутреннюю RAM не трогает.
+                if !self.cart.map(Cart::is_ultimax).unwrap_or(false) {
+                    self.ram[addr as usize] = value;
+                }
+            }
+            CpuRegion::OpenBus => {}
             CpuRegion::Io => match decode_io(addr) {
                 IoRegion::Vic => self.vic.write_register(addr, value),
                 IoRegion::Sid => self.sid.write((addr & 0x1F) as u8, value),

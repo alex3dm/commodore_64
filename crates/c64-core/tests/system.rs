@@ -1,4 +1,5 @@
 use c64_core::bus::{Bus, CpuBus};
+use c64_core::cart::Cart;
 use c64_core::cia::Cia;
 use c64_core::roms::Roms;
 use c64_core::sid::Sid;
@@ -46,12 +47,66 @@ fn write_under_rom_hits_ram() {
             cia1: &mut cia1,
             cia2: &mut cia2,
             cpu_port: 0x37,
+            cart: None,
         };
         bus.write(0xA000, 0x5A);
     }
 
     assert_eq!(ram[0xA000], 0x5A);
     assert_eq!(roms.basic[0], 0x00, "ROM под банком не должен меняться");
+}
+
+fn cart_with_byte(value: u8) -> Cart {
+    let mut bank = [0xEA; 0x2000];
+    bank[0] = value;
+    let mut crt = Vec::new();
+    crt.extend_from_slice(b"C64 CARTRIDGE   ");
+    crt.extend_from_slice(&0x40u32.to_be_bytes());
+    crt.extend_from_slice(&0x0100u16.to_be_bytes());
+    crt.extend_from_slice(&0u16.to_be_bytes());
+    crt.push(0); // EXROM active
+    crt.push(1); // GAME inactive
+    crt.extend_from_slice(&[0u8; 6]);
+    crt.extend_from_slice(&[0u8; 32]);
+    crt.extend_from_slice(b"CHIP");
+    crt.extend_from_slice(&(16 + bank.len() as u32).to_be_bytes());
+    crt.extend_from_slice(&0u16.to_be_bytes());
+    crt.extend_from_slice(&0u16.to_be_bytes());
+    crt.extend_from_slice(&0x8000u16.to_be_bytes());
+    crt.extend_from_slice(&(bank.len() as u16).to_be_bytes());
+    crt.extend_from_slice(&bank);
+    Cart::from_crt(&crt).unwrap()
+}
+
+#[test]
+fn normal_cart_write_goes_to_ram_under_rom() {
+    let cart = cart_with_byte(0x99);
+    let roms = fake_roms();
+    let mut ram = [0u8; 65536];
+    let mut color_ram = [0u8; 1024];
+    let mut vic = Vic::new();
+    let mut sid = Sid::new();
+    let mut cia1 = Cia::new();
+    let mut cia2 = Cia::new();
+
+    {
+        let mut bus = CpuBus {
+            ram: &mut ram,
+            color_ram: &mut color_ram,
+            roms: &roms,
+            vic: &mut vic,
+            sid: &mut sid,
+            cia1: &mut cia1,
+            cia2: &mut cia2,
+            cpu_port: 0x37,
+            cart: Some(&cart),
+        };
+        assert_eq!(bus.read(0x8000), 0x99);
+        bus.write(0x8000, 0x5A);
+        assert_eq!(bus.read(0x8000), 0x99);
+    }
+
+    assert_eq!(ram[0x8000], 0x5A);
 }
 
 #[test]
@@ -74,6 +129,7 @@ fn io_write_does_not_touch_ram() {
             cia1: &mut cia1,
             cia2: &mut cia2,
             cpu_port: 0x37,
+            cart: None,
         };
         bus.write(0xD020, 0x03);
     }
