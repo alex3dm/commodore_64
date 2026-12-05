@@ -81,6 +81,8 @@ mod tests {
             screenshot: Some(path.clone()),
             scale: 1,
             roms: dir.clone(),
+            demo_tune: false,
+            sid_model: c64_core::sid::SidModel::Mos6581,
         };
 
         run_headless(config, system).unwrap();

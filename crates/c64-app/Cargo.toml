@@ -7,5 +7,6 @@ description = "Оконное приложение эмулятора Commodore 
 
 [dependencies]
 c64-core = { path = "../c64-core" }
+cpal = "0.18.2"
 softbuffer = "0.4.8"
 winit = "0.30.13"

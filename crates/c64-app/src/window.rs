@@ -15,15 +15,27 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHan
 use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::audio::AudioOutput;
 use crate::cli::CliConfig;
 use crate::input::KeyTracker;
 
 /// ~50.125 Гц — кадр PAL C64.
 const FRAME_INTERVAL: Duration = Duration::from_micros(19_950);
+/// Ниже этого запаса звука эмуляция догоняет на один кадр.
+const AUDIO_LOW_FRAMES: usize = 48_000 * 30 / 1000;
+/// Выше этого запаса кадр пропускается, чтобы не переполнять буфер.
+const AUDIO_HIGH_FRAMES: usize = 48_000 * 150 / 1000;
 
 pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let context = Context::new(event_loop.owned_display_handle())?;
+    let audio = match AudioOutput::start() {
+        Ok(audio) => Some(audio),
+        Err(error) => {
+            eprintln!("звук отключён: {error}");
+            None
+        }
+    };
     let mut app = App {
         config,
         system,
@@ -34,6 +46,8 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
         error: None,
         shift: false,
         tracker: KeyTracker::new(),
+        audio,
+        audio_samples: Vec::new(),
     };
 
     event_loop.run_app(&mut app)?;
@@ -54,6 +68,8 @@ struct App {
     error: Option<String>,
     shift: bool,
     tracker: KeyTracker,
+    audio: Option<AudioOutput>,
+    audio_samples: Vec<i16>,
 }
 
 impl App {
@@ -66,6 +82,16 @@ impl App {
         if let Err(error) = self.present_frame() {
             self.fail(event_loop, error);
         }
+    }
+
+    fn run_frame(&mut self) {
+        self.system.run_frame();
+        // Звук забираем всегда: иначе внутренняя очередь SID растёт.
+        self.system.drain_audio(&mut self.audio_samples);
+        if let Some(audio) = &self.audio {
+            audio.queue().push_mono(&self.audio_samples);
+        }
+        self.audio_samples.clear();
     }
 
     fn present_frame(&mut self) -> Result<(), String> {
@@ -169,11 +195,27 @@ impl ApplicationHandler for App {
 
         let now = Instant::now();
         if now >= self.next_frame {
-            self.system.run_frame();
-            self.next_frame = now + FRAME_INTERVAL;
-            if let Some(window) = &self.window {
-                window.request_redraw();
+            let too_full = self
+                .audio
+                .as_ref()
+                .map(|audio| audio.queue().queued_frames() > AUDIO_HIGH_FRAMES)
+                .unwrap_or(false);
+
+            if !too_full {
+                self.run_frame();
+                let too_low = self
+                    .audio
+                    .as_ref()
+                    .map(|audio| audio.queue().queued_frames() < AUDIO_LOW_FRAMES)
+                    .unwrap_or(false);
+                if too_low {
+                    self.run_frame();
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
+            self.next_frame = now + FRAME_INTERVAL;
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));

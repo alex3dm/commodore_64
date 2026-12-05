@@ -1,0 +1,73 @@
+//! Встроенная демо-мелодия: настоящая 6502-программа, играющая SID.
+//!
+//! Это не хост-секвенсор: код лежит в RAM C64 и сам пишет регистры SID.
+//! Мелодия — «Ode to Joy»; после M4 её заменят настоящие плееры игр.
+
+use c64_core::system::System;
+
+pub const ORIGIN: u16 = 0x2000;
+
+/// 6502-программа: SEI, ADSR, цикл по таблице нот, задержки.
+pub const PROGRAM: &[u8] = &[
+    0x78, 0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0xA9, 0x00, 0x8D, 0x05, 0xD4, 0xA9, 0xF0, 0x8D, 0x06, 0xD4,
+    0xA9, 0x00, 0x85, 0x02, 0xA6, 0x02, 0xBD, 0x5E, 0x20, 0x8D, 0x00, 0xD4, 0xBD, 0x5F, 0x20, 0x8D,
+    0x01, 0xD4, 0xA9, 0x21, 0x8D, 0x04, 0xD4, 0x20, 0x44, 0x20, 0xA9, 0x20, 0x8D, 0x04, 0xD4, 0x20,
+    0x51, 0x20, 0xA5, 0x02, 0x18, 0x69, 0x02, 0x85, 0x02, 0xC9, 0x1E, 0x90, 0xD7, 0xA9, 0x00, 0x85,
+    0x02, 0x4C, 0x14, 0x20, 0xA2, 0x00, 0xA0, 0x00, 0x88, 0xD0, 0xFD, 0xE8, 0xE0, 0xC0, 0xD0, 0xF6,
+    0x60, 0xA2, 0x00, 0xA0, 0x00, 0x88, 0xD0, 0xFD, 0xE8, 0xE0, 0x20, 0xD0, 0xF6, 0x60, 0xED, 0x15,
+    0xED, 0x15, 0x3B, 0x17, 0x13, 0x1A, 0x13, 0x1A, 0x3B, 0x17, 0xED, 0x15, 0x88, 0x13, 0x67, 0x11,
+    0x67, 0x11, 0x88, 0x13, 0xED, 0x15, 0xED, 0x15, 0x88, 0x13, 0x88, 0x13,
+];
+
+/// Снимает прерывания и запускает демо-программу.
+pub fn start(system: &mut System) {
+    system.cia1_mut().write(0x0D, 0x7F);
+    system.cia2_mut().write(0x0D, 0x7F);
+    system.vic_mut().write_register(0x1A, 0x00);
+    system
+        .load_program(ORIGIN, PROGRAM)
+        .expect("демо-программа должна помещаться в RAM");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c64_core::roms::Roms;
+    use c64_core::system::System;
+
+    fn fake_roms() -> Roms {
+        let mut kernal = Box::new([0xEA; 8192]);
+        kernal[0x1FFC] = 0x00;
+        kernal[0x1FFD] = 0xE0;
+        Roms {
+            kernal,
+            basic: Box::new([0u8; 8192]),
+            chargen: Box::new([0u8; 4096]),
+            dos1541: None,
+        }
+    }
+
+    fn frequency(system: &mut System) -> u16 {
+        let low = system.sid_mut().read(0x00) as u16;
+        let high = system.sid_mut().read(0x01) as u16;
+        (high << 8) | low
+    }
+
+    #[test]
+    fn demo_program_plays_notes() {
+        let mut system = System::new(fake_roms());
+        start(&mut system);
+        let mut audio = Vec::new();
+        let mut notes = Vec::new();
+        for frame in 0..120 {
+            system.run_frame();
+            system.drain_audio(&mut audio);
+            if frame == 10 || frame == 70 {
+                notes.push(frequency(&mut system));
+            }
+        }
+        assert!(audio.len() > 48_000);
+        assert!(audio.iter().any(|&sample| sample.unsigned_abs() > 1000));
+        assert_ne!(notes[0], notes[1], "демо должно переходить к другим нотам");
+    }
+}

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use c64_core::sid::SidModel;
+
 /// Настройки запуска приложения.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CliConfig {
@@ -10,6 +12,8 @@ pub struct CliConfig {
     pub screenshot: Option<PathBuf>,
     pub scale: u32,
     pub roms: PathBuf,
+    pub demo_tune: bool,
+    pub sid_model: SidModel,
 }
 
 /// Ошибка разбора аргументов.
@@ -19,6 +23,7 @@ pub enum CliError {
     MissingValue(String),
     InvalidNumber { arg: String, value: String },
     InvalidScale(u32),
+    InvalidSidModel(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -31,6 +36,9 @@ impl std::fmt::Display for CliError {
             }
             CliError::InvalidScale(value) => {
                 write!(f, "масштаб должен быть от 1 до 8, получено {value}")
+            }
+            CliError::InvalidSidModel(value) => {
+                write!(f, "модель SID должна быть 6581 или 8580, получено «{value}»")
             }
         }
     }
@@ -46,12 +54,25 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         screenshot: None,
         scale: 2,
         roms: PathBuf::from("roms"),
+        demo_tune: false,
+        sid_model: SidModel::Mos6581,
     };
 
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => config.headless = true,
+            "--demo-tune" => config.demo_tune = true,
+            "--sid-model" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--sid-model".into()))?;
+                config.sid_model = match value.as_str() {
+                    "6581" => SidModel::Mos6581,
+                    "8580" => SidModel::Mos8580,
+                    _ => return Err(CliError::InvalidSidModel(value)),
+                };
+            }
             "--frames" => {
                 let value = args
                     .next()
@@ -106,6 +127,23 @@ mod tests {
         assert_eq!(cfg.screenshot, None);
         assert_eq!(cfg.scale, 2);
         assert_eq!(cfg.roms, std::path::PathBuf::from("roms"));
+        assert!(!cfg.demo_tune);
+        assert_eq!(cfg.sid_model, SidModel::Mos6581);
+    }
+
+    #[test]
+    fn demo_tune_and_sid_model_are_parsed() {
+        let args = ["--demo-tune", "--sid-model", "8580"].map(String::from);
+        let cfg = parse_args(args).unwrap();
+        assert!(cfg.demo_tune);
+        assert_eq!(cfg.sid_model, SidModel::Mos8580);
+    }
+
+    #[test]
+    fn invalid_sid_model_is_an_error() {
+        let err =
+            parse_args([String::from("--sid-model"), String::from("6582")]).unwrap_err();
+        assert_eq!(err, CliError::InvalidSidModel("6582".into()));
     }
 
     #[test]

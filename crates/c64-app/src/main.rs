@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod audio;
 mod cli;
+mod demo;
 mod headless;
 mod input;
 mod window;
@@ -16,7 +18,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580]"
             );
             return ExitCode::from(2);
         }
@@ -30,7 +32,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let system = System::new(roms);
+    let mut system = System::new(roms);
+    system.sid_mut().set_model(config.sid_model);
+    if config.demo_tune {
+        // Даём KERNAL дойти до READY, чтобы за демо-музыкой был знакомый экран.
+        for _ in 0..250 {
+            system.run_frame();
+        }
+        let mut boot_audio = Vec::new();
+        system.drain_audio(&mut boot_audio);
+        demo::start(&mut system);
+    }
 
     let result = if config.headless {
         headless::run_headless(config, system).map_err(|error| format!("headless: {error}"))
