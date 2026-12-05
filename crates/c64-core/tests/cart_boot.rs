@@ -11,8 +11,10 @@ fn load_roms() -> Roms {
 
 fn fake_roms() -> Roms {
     let mut kernal = Box::new([0xEA; 8192]);
+    // Вектор KERNAL намеренно отличается от картриджного $E000:
+    // так тест доказывает, что при reset читается именно ROMH.
     kernal[0x1FFC] = 0x00;
-    kernal[0x1FFD] = 0xE0;
+    kernal[0x1FFD] = 0xC0;
     Roms {
         kernal,
         basic: Box::new([0u8; 8192]),
@@ -88,6 +90,11 @@ fn boots_ultimax_cart_from_romh_vector() {
     high[0x1FFD] = 0xE0;
     let cart = Cart::from_crt(&crt(1, 0, &[(0xE000, &high)])).unwrap();
     let mut system = System::new_with_cart(fake_roms(), Some(cart));
+    assert_eq!(
+        system.cpu_pc(),
+        0xE000,
+        "reset должен взять вектор из картриджа, а не из KERNAL"
+    );
     system.run_cycles(50);
     assert_eq!(system.ram()[0x0400], 0x44);
 }
