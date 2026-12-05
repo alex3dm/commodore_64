@@ -38,9 +38,10 @@ impl AudioQueue {
         }
     }
 
-    /// Заполняет выходной буфер; при нехватке данных пишет тишину.
+    /// Заполняет выходной буфер; при нехватке данных или занятом мьютексе
+    /// пишет тишину. Колбэк не должен ждать UI-поток.
     pub fn fill(&self, out: &mut [f32]) {
-        let Ok(mut queue) = self.samples.lock() else {
+        let Ok(mut queue) = self.samples.try_lock() else {
             out.fill(0.0);
             return;
         };
@@ -121,6 +122,8 @@ impl AudioOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn fill_duplicates_mono_into_stereo() {
@@ -152,5 +155,33 @@ mod tests {
         let queue = AudioQueue::new();
         queue.push_mono(&vec![1000; 48_000 * 4]);
         assert!(queue.queued_frames() <= 48_000 / 4);
+    }
+
+    #[test]
+    fn fill_does_not_block_on_locked_queue() {
+        let queue = AudioQueue::new();
+        queue.push_mono(&[1000]);
+
+        let barrier = Arc::new(Barrier::new(2));
+        let inner = queue.samples.clone();
+        let worker_barrier = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            worker_barrier.wait();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+
+        barrier.wait();
+        let start = Instant::now();
+        let mut out = [1.0; 2];
+        queue.fill(&mut out);
+        let elapsed = start.elapsed();
+        worker.join().unwrap();
+
+        assert!(
+            elapsed < Duration::from_millis(20),
+            "аудиоколбэк заблокировался на {elapsed:?}"
+        );
+        assert_eq!(out, [0.0; 2]);
     }
 }
