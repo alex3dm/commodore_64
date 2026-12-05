@@ -1,6 +1,8 @@
 //! Маппинг физических клавиш Mac в клавиши C64.
 
-use c64_core::keyboard::Key;
+use std::collections::HashMap;
+
+use c64_core::keyboard::{Key, Keyboard};
 use winit::keyboard::KeyCode;
 
 pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
@@ -69,6 +71,7 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
         F4 => &[Key::ShiftLeft, Key::F3],
         F6 => &[Key::ShiftLeft, Key::F5],
         F8 => &[Key::ShiftLeft, Key::F7],
+        F10 => &[Key::Restore],
 
         Equal if shift => &[Key::Plus],
         Equal => &[Key::Equal],
@@ -84,9 +87,67 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
     }
 }
 
+/// Учёт нажатых физических клавиш.
+///
+/// Хранит маппинг, выбранный в момент нажатия: отпускание клавиши не зависит
+/// от того, нажат ли сейчас Shift. Счётчики нужны, когда одну клавишу C64
+/// включает несколько источников (физический и синтетический Shift, левый
+/// и правый Ctrl).
+#[derive(Default)]
+pub struct KeyTracker {
+    held: HashMap<KeyCode, &'static [Key]>,
+    counts: HashMap<Key, u32>,
+}
+
+impl KeyTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn press(&mut self, code: KeyCode, shift: bool, keyboard: &mut Keyboard) {
+        // Auto-repeat и повторные события не должны увеличивать счётчик.
+        if self.held.contains_key(&code) {
+            return;
+        }
+
+        let keys = keys_for(code, shift);
+        if keys.is_empty() {
+            return;
+        }
+        self.held.insert(code, keys);
+
+        for &key in keys {
+            let count = self.counts.entry(key).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                keyboard.set_key(key, true);
+            }
+        }
+    }
+
+    pub fn release(&mut self, code: KeyCode, keyboard: &mut Keyboard) {
+        let Some(keys) = self.held.remove(&code) else {
+            return;
+        };
+
+        for key in keys {
+            let Some(count) = self.counts.get_mut(key) else {
+                continue;
+            };
+            *count -= 1;
+            let released = *count == 0;
+            if released {
+                self.counts.remove(key);
+                keyboard.set_key(*key, false);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use c64_core::keyboard::Keyboard;
 
     #[test]
     fn mac_mapping_covers_basic_keys() {
@@ -95,6 +156,7 @@ mod tests {
         assert_eq!(keys_for(KeyCode::Enter, false), &[Key::Return][..]);
         assert_eq!(keys_for(KeyCode::Equal, true), &[Key::Plus][..]);
         assert_eq!(keys_for(KeyCode::Semicolon, true), &[Key::Colon][..]);
+        assert_eq!(keys_for(KeyCode::F10, false), &[Key::Restore][..]);
     }
 
     #[test]
@@ -118,5 +180,61 @@ mod tests {
     #[test]
     fn unknown_key_maps_to_nothing() {
         assert!(keys_for(KeyCode::Tab, false).is_empty());
+    }
+
+    #[test]
+    fn release_uses_mapping_from_press() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+
+        tracker.press(KeyCode::Equal, true, &mut keyboard);
+        assert_eq!(keyboard.rows(0xFF) & 0x01, 0, "Shift+= должен нажать Plus");
+
+        // Shift отпущен раньше '='; отпускание должно снять именно Plus.
+        tracker.release(KeyCode::Equal, &mut keyboard);
+        assert_eq!(keyboard.rows(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn synthetic_shift_is_released_only_with_its_arrow() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+
+        tracker.press(KeyCode::ShiftLeft, false, &mut keyboard);
+        tracker.press(KeyCode::ArrowLeft, false, &mut keyboard);
+        tracker.release(KeyCode::ArrowLeft, &mut keyboard);
+
+        // Физический Shift ещё держится, синтетический уже нет.
+        assert_eq!(keyboard.rows(0xFF), !(1 << 7));
+
+        tracker.release(KeyCode::ShiftLeft, &mut keyboard);
+        assert_eq!(keyboard.rows(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn repeated_press_does_not_leak_held_key() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+
+        tracker.press(KeyCode::KeyA, false, &mut keyboard);
+        tracker.press(KeyCode::KeyA, false, &mut keyboard); // auto-repeat
+        tracker.release(KeyCode::KeyA, &mut keyboard);
+
+        assert_eq!(keyboard.rows(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn two_physical_keys_share_one_c64_key() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+
+        tracker.press(KeyCode::ControlLeft, false, &mut keyboard);
+        tracker.press(KeyCode::ControlRight, false, &mut keyboard);
+        tracker.release(KeyCode::ControlLeft, &mut keyboard);
+
+        assert_eq!(keyboard.rows(0xFF), !(1 << 2), "Ctrl ещё держится правым");
+
+        tracker.release(KeyCode::ControlRight, &mut keyboard);
+        assert_eq!(keyboard.rows(0xFF), 0xFF);
     }
 }

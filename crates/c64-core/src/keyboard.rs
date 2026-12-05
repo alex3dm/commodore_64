@@ -165,6 +165,88 @@ mod tests {
     }
 
     #[test]
+    fn matrix_positions_match_c64_wiki() {
+        use Key::*;
+        let expected: [(Key, usize, usize); 64] = [
+            (Delete, 0, 0),
+            (Return, 0, 1),
+            (CursorRight, 0, 2),
+            (F7, 0, 3),
+            (F1, 0, 4),
+            (F3, 0, 5),
+            (F5, 0, 6),
+            (CursorDown, 0, 7),
+            (Num3, 1, 0),
+            (W, 1, 1),
+            (A, 1, 2),
+            (Num4, 1, 3),
+            (Z, 1, 4),
+            (S, 1, 5),
+            (E, 1, 6),
+            (ShiftLeft, 1, 7),
+            (Num5, 2, 0),
+            (R, 2, 1),
+            (D, 2, 2),
+            (Num6, 2, 3),
+            (C, 2, 4),
+            (F, 2, 5),
+            (T, 2, 6),
+            (X, 2, 7),
+            (Num7, 3, 0),
+            (Y, 3, 1),
+            (G, 3, 2),
+            (Num8, 3, 3),
+            (B, 3, 4),
+            (H, 3, 5),
+            (U, 3, 6),
+            (V, 3, 7),
+            (Num9, 4, 0),
+            (I, 4, 1),
+            (J, 4, 2),
+            (Num0, 4, 3),
+            (M, 4, 4),
+            (K, 4, 5),
+            (O, 4, 6),
+            (N, 4, 7),
+            (Plus, 5, 0),
+            (P, 5, 1),
+            (L, 5, 2),
+            (Minus, 5, 3),
+            (Period, 5, 4),
+            (Colon, 5, 5),
+            (At, 5, 6),
+            (Comma, 5, 7),
+            (Pound, 6, 0),
+            (Star, 6, 1),
+            (Semicolon, 6, 2),
+            (Home, 6, 3),
+            (ShiftRight, 6, 4),
+            (Equal, 6, 5),
+            (ArrowUp, 6, 6),
+            (Slash, 6, 7),
+            (Num1, 7, 0),
+            (ArrowLeft, 7, 1),
+            (Ctrl, 7, 2),
+            (Num2, 7, 3),
+            (Space, 7, 4),
+            (Commodore, 7, 5),
+            (Q, 7, 6),
+            (RunStop, 7, 7),
+        ];
+
+        let mut used = [[false; 8]; 8];
+        for (key, column, row) in expected {
+            assert_eq!(position(key), Some((column, row)), "{key:?}");
+            assert!(!used[column][row], "позиция ({column},{row}) занята дважды");
+            used[column][row] = true;
+        }
+        assert!(
+            used.iter().flatten().all(|&occupied| occupied),
+            "должны быть заняты все 64 позиции"
+        );
+    }
+
+    #[test]
     fn scan_is_active_low_and_multiple_keys_combine() {
         let mut keyboard = Keyboard::new();
         keyboard.set_key(Key::A, true);

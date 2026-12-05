@@ -16,6 +16,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli::CliConfig;
+use crate::input::KeyTracker;
 
 /// ~50.125 Гц — кадр PAL C64.
 const FRAME_INTERVAL: Duration = Duration::from_micros(19_950);
@@ -32,6 +33,7 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
         next_frame: Instant::now(),
         error: None,
         shift: false,
+        tracker: KeyTracker::new(),
     };
 
     event_loop.run_app(&mut app)?;
@@ -51,6 +53,7 @@ struct App {
     next_frame: Instant,
     error: Option<String>,
     shift: bool,
+    tracker: KeyTracker,
 }
 
 impl App {
@@ -143,9 +146,14 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    let pressed = event.state == ElementState::Pressed;
-                    for &key in crate::input::keys_for(code, self.shift) {
-                        self.system.keyboard_mut().set_key(key, pressed);
+                    match event.state {
+                        ElementState::Pressed => {
+                            self.tracker
+                                .press(code, self.shift, self.system.keyboard_mut());
+                        }
+                        ElementState::Released => {
+                            self.tracker.release(code, self.system.keyboard_mut());
+                        }
                     }
                 }
             }
