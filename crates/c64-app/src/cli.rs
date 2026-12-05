@@ -14,6 +14,7 @@ pub struct CliConfig {
     pub roms: PathBuf,
     pub demo_tune: bool,
     pub sid_model: SidModel,
+    pub wav: Option<PathBuf>,
 }
 
 /// Ошибка разбора аргументов.
@@ -56,6 +57,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         roms: PathBuf::from("roms"),
         demo_tune: false,
         sid_model: SidModel::Mos6581,
+        wav: None,
     };
 
     let mut args = args.into_iter();
@@ -84,6 +86,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--screenshot".into()))?;
                 config.screenshot = Some(PathBuf::from(value));
+            }
+            "--wav" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--wav".into()))?;
+                config.wav = Some(PathBuf::from(value));
             }
             "--roms" => {
                 let value = args
@@ -129,6 +137,14 @@ mod tests {
         assert_eq!(cfg.roms, std::path::PathBuf::from("roms"));
         assert!(!cfg.demo_tune);
         assert_eq!(cfg.sid_model, SidModel::Mos6581);
+        assert_eq!(cfg.wav, None);
+    }
+
+    #[test]
+    fn wav_path_is_parsed() {
+        let cfg =
+            parse_args([String::from("--wav"), String::from("out.wav")]).unwrap();
+        assert_eq!(cfg.wav, Some(std::path::PathBuf::from("out.wav")));
     }
 
     #[test]

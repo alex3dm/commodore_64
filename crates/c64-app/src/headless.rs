@@ -4,9 +4,11 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use c64_core::framebuffer::Framebuffer;
+use c64_core::sid::AUDIO_SAMPLE_RATE;
 use c64_core::system::System;
 
 use crate::cli::CliConfig;
+use crate::wav::write_wav;
 
 /// Пишет кадр в бинарный PPM (P6).
 pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
@@ -21,16 +23,32 @@ pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
     Ok(())
 }
 
-/// Выполняет N кадров и пишет скриншот, если он запрошен.
+/// Выполняет N кадров, пишет скриншот и WAV, если они запрошены.
 pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
+    let mut audio = Vec::new();
+    let mut scratch = Vec::new();
+
     for _ in 0..config.frames {
         system.run_frame();
+        system.drain_audio(&mut scratch);
+        if config.wav.is_some() {
+            audio.append(&mut scratch);
+        } else {
+            scratch.clear();
+        }
     }
 
     if let Some(path) = &config.screenshot {
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
         write_ppm(&mut writer, system.framebuffer())?;
+        writer.flush()?;
+    }
+
+    if let Some(path) = &config.wav {
+        let file = File::create(path)?;
+        let mut writer = BufWriter::new(file);
+        write_wav(&mut writer, &audio, AUDIO_SAMPLE_RATE)?;
         writer.flush()?;
     }
 
@@ -83,11 +101,40 @@ mod tests {
             roms: dir.clone(),
             demo_tune: false,
             sid_model: c64_core::sid::SidModel::Mos6581,
+            wav: None,
         };
 
         run_headless(config, system).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(data.starts_with(b"P6\n384 272\n255\n"));
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn headless_writes_wav_file() {
+        let dir = temp_roms("wav");
+        let path = std::env::temp_dir().join(format!(
+            "c64_headless_{}.wav",
+            std::process::id()
+        ));
+        let roms = Roms::load_from_dir(&dir).unwrap();
+        let system = System::new(roms);
+        let config = CliConfig {
+            headless: true,
+            frames: 1,
+            screenshot: None,
+            scale: 1,
+            roms: dir.clone(),
+            demo_tune: false,
+            sid_model: c64_core::sid::SidModel::Mos6581,
+            wav: Some(path.clone()),
+        };
+
+        run_headless(config, system).unwrap();
+        let data = std::fs::read(&path).unwrap();
+        assert!(data.starts_with(b"RIFF"));
+        assert_eq!(&data[8..12], b"WAVE");
         std::fs::remove_file(&path).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
