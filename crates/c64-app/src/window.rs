@@ -1,65 +1,88 @@
-//! Окно приложения: winit + softbuffer, целочисленный масштаб.
+//! Окно приложения: winit + softbuffer, живой экран C64.
 
+use std::error::Error;
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use c64_core::framebuffer::{FB_HEIGHT, FB_WIDTH};
+use c64_core::framebuffer::{FB_HEIGHT, FB_WIDTH, Framebuffer};
+use c64_core::system::System;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, OwnedDisplayHandle};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli::CliConfig;
-use crate::pattern::{render_test_pattern, scale_framebuffer};
 
-/// Открывает окно и показывает тестовый паттерн.
-pub fn run_window(config: CliConfig) -> Result<(), Box<dyn std::error::Error>> {
+/// ~50.125 Гц — кадр PAL C64.
+const FRAME_INTERVAL: Duration = Duration::from_micros(19_950);
+
+pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let context = Context::new(event_loop.owned_display_handle())?;
     let mut app = App {
         config,
+        system,
         context,
         window: None,
         surface: None,
-        pixels: Vec::new(),
+        next_frame: Instant::now(),
+        error: None,
     };
+
     event_loop.run_app(&mut app)?;
+
+    if let Some(error) = app.error {
+        return Err(std::io::Error::other(error).into());
+    }
     Ok(())
 }
 
 struct App {
     config: CliConfig,
+    system: System,
     context: Context<OwnedDisplayHandle>,
     window: Option<Rc<Window>>,
     surface: Option<Surface<OwnedDisplayHandle, Rc<Window>>>,
-    pixels: Vec<u32>,
+    next_frame: Instant,
+    error: Option<String>,
 }
 
 impl App {
-    fn redraw(&mut self) {
-        let Some(window) = &self.window else {
-            return;
-        };
-        let Some(surface) = &mut self.surface else {
-            return;
-        };
+    fn fail(&mut self, event_loop: &ActiveEventLoop, message: impl Into<String>) {
+        self.error = Some(message.into());
+        event_loop.exit();
+    }
 
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(error) = self.present_frame() {
+            self.fail(event_loop, error);
+        }
+    }
+
+    fn present_frame(&mut self) -> Result<(), String> {
+        let window = self.window.as_ref().ok_or("окно ещё не создано")?;
         let size = window.inner_size();
         let (Some(width), Some(height)) =
             (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {
-            return;
+            return Ok(());
         };
 
-        surface.resize(width, height).expect("не удалось изменить размер surface");
-        let mut buffer = surface.buffer_mut().expect("не удалось получить буфер surface");
-        for (dst, &src) in buffer.iter_mut().zip(self.pixels.iter()) {
-            *dst = src;
-        }
-        buffer.present().expect("не удалось показать кадр");
+        let pixels = scale_framebuffer(self.system.framebuffer(), self.config.scale);
+        let surface = self.surface.as_mut().ok_or("surface ещё не создан")?;
+        surface
+            .resize(width, height)
+            .map_err(|error| format!("resize surface: {error}"))?;
+        let mut buffer = surface
+            .buffer_mut()
+            .map_err(|error| format!("буфер surface: {error}"))?;
+        let count = buffer.len().min(pixels.len());
+        buffer[..count].copy_from_slice(&pixels[..count]);
+        buffer.present().map_err(|error| format!("present: {error}"))
     }
 }
 
@@ -78,17 +101,24 @@ impl ApplicationHandler for App {
                 FB_HEIGHT as u32 * scale,
             ));
 
-        let window = Rc::new(
-            event_loop
-                .create_window(attributes)
-                .expect("не удалось создать окно"),
-        );
-        let surface =
-            Surface::new(&self.context, window.clone()).expect("не удалось создать surface");
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Rc::new(window),
+            Err(error) => {
+                self.fail(event_loop, format!("создание окна: {error}"));
+                return;
+            }
+        };
+        let surface = match Surface::new(&self.context, window.clone()) {
+            Ok(surface) => surface,
+            Err(error) => {
+                self.fail(event_loop, format!("создание surface: {error}"));
+                return;
+            }
+        };
 
-        self.pixels = scale_framebuffer(&render_test_pattern(), scale);
         self.window = Some(window);
         self.surface = Some(surface);
+        self.next_frame = Instant::now();
         self.window.as_ref().unwrap().request_redraw();
     }
 
@@ -109,8 +139,42 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => event_loop.exit(),
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            return;
+        }
+
+        let now = Instant::now();
+        if now >= self.next_frame {
+            self.system.run_frame();
+            self.next_frame = now + FRAME_INTERVAL;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+fn scale_framebuffer(fb: &Framebuffer, scale: u32) -> Vec<u32> {
+    let scale = scale as usize;
+    let width = fb.width() * scale;
+    let mut out = vec![0; width * fb.height() * scale];
+    for y in 0..fb.height() {
+        for x in 0..fb.width() {
+            let rgb = fb.get(x, y);
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    out[(y * scale + dy) * width + x * scale + dx] = rgb;
+                }
+            }
+        }
+    }
+    out
 }

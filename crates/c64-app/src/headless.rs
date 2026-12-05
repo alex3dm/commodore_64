@@ -4,9 +4,9 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use c64_core::framebuffer::Framebuffer;
+use c64_core::system::System;
 
 use crate::cli::CliConfig;
-use crate::pattern::render_test_pattern;
 
 /// Пишет кадр в бинарный PPM (P6).
 pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
@@ -21,15 +21,16 @@ pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
     Ok(())
 }
 
-/// Выполняет headless-запуск: пишет скриншот, если он запрошен.
-pub fn run_headless(config: CliConfig) -> io::Result<()> {
-    let _ = config.frames;
+/// Выполняет N кадров и пишет скриншот, если он запрошен.
+pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
+    for _ in 0..config.frames {
+        system.run_frame();
+    }
 
     if let Some(path) = &config.screenshot {
-        let framebuffer = render_test_pattern();
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
-        write_ppm(&mut writer, &framebuffer)?;
+        write_ppm(&mut writer, system.framebuffer())?;
         writer.flush()?;
     }
 
@@ -39,11 +40,26 @@ pub fn run_headless(config: CliConfig) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pattern::render_test_pattern;
+    use c64_core::roms::{BASIC_SIZE, CHARGEN_SIZE, KERNAL_SIZE, Roms};
+    use c64_core::system::System;
+    use std::path::PathBuf;
+
+    fn temp_roms(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "c64_app_roms_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kernal.rom"), vec![0u8; KERNAL_SIZE]).unwrap();
+        std::fs::write(dir.join("basic.rom"), vec![0u8; BASIC_SIZE]).unwrap();
+        std::fs::write(dir.join("chargen.rom"), vec![0u8; CHARGEN_SIZE]).unwrap();
+        dir
+    }
 
     #[test]
     fn ppm_has_p6_header_and_rgb_bytes() {
-        let fb = render_test_pattern();
+        let fb = Framebuffer::new();
         let mut out = Vec::new();
         write_ppm(&mut out, &fb).unwrap();
         assert!(out.starts_with(b"P6\n384 272\n255\n"));
@@ -51,20 +67,26 @@ mod tests {
     }
 
     #[test]
-    fn run_headless_writes_screenshot() {
+    fn headless_writes_ppm_from_system() {
+        let dir = temp_roms("headless");
         let path = std::env::temp_dir().join(format!(
             "c64_headless_{}.ppm",
             std::process::id()
         ));
+        let roms = Roms::load_from_dir(&dir).unwrap();
+        let system = System::new(roms);
         let config = CliConfig {
             headless: true,
             frames: 1,
             screenshot: Some(path.clone()),
             scale: 1,
+            roms: dir.clone(),
         };
-        run_headless(config).unwrap();
+
+        run_headless(config, system).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(data.starts_with(b"P6\n384 272\n255\n"));
         std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

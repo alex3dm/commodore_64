@@ -9,6 +9,7 @@ pub struct CliConfig {
     pub frames: u32,
     pub screenshot: Option<PathBuf>,
     pub scale: u32,
+    pub roms: PathBuf,
 }
 
 /// Ошибка разбора аргументов.
@@ -41,9 +42,10 @@ impl std::error::Error for CliError {}
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, CliError> {
     let mut config = CliConfig {
         headless: false,
-        frames: 50,
+        frames: 250,
         screenshot: None,
         scale: 2,
+        roms: PathBuf::from("roms"),
     };
 
     let mut args = args.into_iter();
@@ -61,6 +63,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--screenshot".into()))?;
                 config.screenshot = Some(PathBuf::from(value));
+            }
+            "--roms" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--roms".into()))?;
+                config.roms = PathBuf::from(value);
             }
             "--scale" => {
                 let value = args
@@ -91,12 +99,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_window_mode_fifty_frames_scale_two() {
+    fn defaults_are_window_mode_250_frames_scale_two() {
         let cfg = parse_args(std::iter::empty::<String>()).unwrap();
         assert!(!cfg.headless);
-        assert_eq!(cfg.frames, 50);
+        assert_eq!(cfg.frames, 250);
         assert_eq!(cfg.screenshot, None);
         assert_eq!(cfg.scale, 2);
+        assert_eq!(cfg.roms, std::path::PathBuf::from("roms"));
+    }
+
+    #[test]
+    fn roms_directory_is_parsed() {
+        let cfg = parse_args([String::from("--roms"), String::from("myroms")]).unwrap();
+        assert_eq!(cfg.roms, std::path::PathBuf::from("myroms"));
     }
 
     #[test]
