@@ -3,4 +3,6 @@
 //! Здесь живёт вся машина: процессор, память, VIC-II, SID, CIA, дисковод.
 //! Крейт не зависит от GUI и внешних крейтов.
 
+pub mod bus;
+pub mod cpu;
 pub mod framebuffer;
