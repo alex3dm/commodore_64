@@ -6,6 +6,7 @@
 //! Крейт не зависит от GUI и внешних крейтов.
 
 pub mod bus;
+pub mod cia;
 pub mod cpu;
 pub mod framebuffer;
 pub mod memory;

@@ -1,0 +1,425 @@
+//! Комплексный интерфейсный адаптер MOS 6526.
+
+/// Делитель тактов TOD: 10 Гц при 985 248 Гц.
+const TOD_DIVIDER: u32 = 98_525;
+
+#[derive(Clone, Copy, Default)]
+struct Timer {
+    counter: u16,
+    latch: u16,
+    running: bool,
+    one_shot: bool,
+}
+
+impl Timer {
+    /// Один такт; `true` — счётчик переполнился.
+    fn tick(&mut self) -> bool {
+        if !self.running {
+            return false;
+        }
+
+        let underflow = if self.counter == 0 {
+            true
+        } else {
+            self.counter -= 1;
+            self.counter == 0
+        };
+
+        if underflow {
+            if self.one_shot {
+                self.running = false;
+            } else {
+                self.counter = self.latch;
+            }
+        }
+        underflow
+    }
+}
+
+/// Один CIA 6526.
+pub struct Cia {
+    pra: u8,
+    prb: u8,
+    ddra: u8,
+    ddrb: u8,
+    cra: u8,
+    crb: u8,
+
+    timer_a: Timer,
+    timer_b: Timer,
+    timer_b_inmode: u8,
+
+    icr_flags: u8,
+    icr_mask: u8,
+
+    tod_tenths: u8,
+    tod_sec: u8,
+    tod_min: u8,
+    tod_hr: u8,
+    tod_divider: u32,
+    tod_latched: Option<[u8; 4]>,
+
+    sdr: u8,
+    input_a: u8,
+    input_b: u8,
+}
+
+impl Cia {
+    pub fn new() -> Self {
+        Self {
+            pra: 0,
+            prb: 0,
+            ddra: 0,
+            ddrb: 0,
+            cra: 0,
+            crb: 0,
+            timer_a: Timer::default(),
+            timer_b: Timer::default(),
+            timer_b_inmode: 0,
+            icr_flags: 0,
+            icr_mask: 0,
+            tod_tenths: 0,
+            tod_sec: 0,
+            tod_min: 0,
+            tod_hr: 0,
+            tod_divider: 0,
+            tod_latched: None,
+            sdr: 0,
+            input_a: 0xFF,
+            input_b: 0xFF,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let input_a = self.input_a;
+        let input_b = self.input_b;
+        *self = Self::new();
+        self.input_a = input_a;
+        self.input_b = input_b;
+    }
+
+    pub fn read(&mut self, reg: u8) -> u8 {
+        match reg & 0x0F {
+            0x00 => self.port_value(self.pra, self.ddra, self.input_a),
+            0x01 => self.port_value(self.prb, self.ddrb, self.input_b),
+            0x02 => self.ddra,
+            0x03 => self.ddrb,
+            0x04 => self.timer_a.latch as u8,
+            0x05 => (self.timer_a.latch >> 8) as u8,
+            0x06 => self.timer_b.latch as u8,
+            0x07 => (self.timer_b.latch >> 8) as u8,
+            0x08 => {
+                if let Some(latched) = self.tod_latched.take() {
+                    latched[0]
+                } else {
+                    to_bcd(self.tod_tenths)
+                }
+            }
+            0x09 => self.tod_latched.map_or(to_bcd(self.tod_sec), |l| l[1]),
+            0x0A => self.tod_latched.map_or(to_bcd(self.tod_min), |l| l[2]),
+            0x0B => {
+                let current = [
+                    to_bcd(self.tod_tenths),
+                    to_bcd(self.tod_sec),
+                    to_bcd(self.tod_min),
+                    to_bcd(self.tod_hr),
+                ];
+                self.tod_latched = Some(current);
+                current[3]
+            }
+            0x0C => self.sdr,
+            0x0D => {
+                let value = self.icr_flags | if self.irq() { 0x80 } else { 0 };
+                self.icr_flags = 0;
+                value
+            }
+            0x0E => self.cra,
+            0x0F => self.crb,
+            _ => 0,
+        }
+    }
+
+    pub fn write(&mut self, reg: u8, value: u8) {
+        match reg & 0x0F {
+            0x00 => self.pra = value,
+            0x01 => self.prb = value,
+            0x02 => self.ddra = value,
+            0x03 => self.ddrb = value,
+            0x04 => self.timer_a.latch = (self.timer_a.latch & 0xFF00) | value as u16,
+            0x05 => self.timer_a.latch = (self.timer_a.latch & 0x00FF) | ((value as u16) << 8),
+            0x06 => self.timer_b.latch = (self.timer_b.latch & 0xFF00) | value as u16,
+            0x07 => self.timer_b.latch = (self.timer_b.latch & 0x00FF) | ((value as u16) << 8),
+            0x08 => self.tod_tenths = from_bcd(value) % 10,
+            0x09 => self.tod_sec = from_bcd(value) % 60,
+            0x0A => self.tod_min = from_bcd(value) % 60,
+            0x0B => self.tod_hr = from_bcd(value) % 24,
+            0x0C => self.sdr = value,
+            0x0D => self.icr_mask = value & 0x1F,
+            0x0E => self.write_cra(value),
+            0x0F => self.write_crb(value),
+            _ => {}
+        }
+    }
+
+    pub fn tick(&mut self) {
+        // TOD идёт независимо от таймеров.
+        self.tod_divider += 1;
+        if self.tod_divider >= TOD_DIVIDER {
+            self.tod_divider = 0;
+            self.tick_tod();
+        }
+
+        let a_underflow = self.timer_a.tick();
+        let b_underflow = match self.timer_b_inmode {
+            0 => self.timer_b.tick(),
+            1 => a_underflow && self.timer_b.tick(),
+            _ => false,
+        };
+
+        if a_underflow {
+            self.icr_flags |= 0x01;
+        }
+        if b_underflow {
+            self.icr_flags |= 0x02;
+        }
+    }
+
+    pub fn irq(&self) -> bool {
+        (self.icr_flags & self.icr_mask & 0x1F) != 0
+    }
+
+    pub fn port_a(&self) -> u8 {
+        self.port_value(self.pra, self.ddra, self.input_a)
+    }
+
+    pub fn port_b(&self) -> u8 {
+        self.port_value(self.prb, self.ddrb, self.input_b)
+    }
+
+    pub fn set_input_a(&mut self, value: u8) {
+        self.input_a = value;
+    }
+
+    pub fn set_input_b(&mut self, value: u8) {
+        self.input_b = value;
+    }
+
+    fn write_cra(&mut self, value: u8) {
+        self.cra = value & !0x10;
+        self.timer_a.running = value & 0x01 != 0;
+        self.timer_a.one_shot = value & 0x08 != 0;
+        if value & 0x10 != 0 {
+            self.timer_a.counter = self.timer_a.latch;
+        }
+    }
+
+    fn write_crb(&mut self, value: u8) {
+        self.crb = value & !0x10;
+        self.timer_b.running = value & 0x01 != 0;
+        self.timer_b.one_shot = value & 0x08 != 0;
+        self.timer_b_inmode = (value >> 5) & 0x03;
+        if value & 0x10 != 0 {
+            self.timer_b.counter = self.timer_b.latch;
+        }
+    }
+
+    fn tick_tod(&mut self) {
+        self.tod_tenths += 1;
+        if self.tod_tenths < 10 {
+            return;
+        }
+        self.tod_tenths = 0;
+
+        self.tod_sec += 1;
+        if self.tod_sec < 60 {
+            return;
+        }
+        self.tod_sec = 0;
+
+        self.tod_min += 1;
+        if self.tod_min < 60 {
+            return;
+        }
+        self.tod_min = 0;
+
+        self.tod_hr = (self.tod_hr + 1) % 24;
+    }
+
+    fn port_value(&self, data: u8, ddr: u8, input: u8) -> u8 {
+        (data & ddr) | (input & !ddr)
+    }
+}
+
+impl Default for Cia {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn to_bcd(value: u8) -> u8 {
+    ((value / 10) << 4) | (value % 10)
+}
+
+fn from_bcd(value: u8) -> u8 {
+    ((value >> 4) & 0x0F) * 10 + (value & 0x0F)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set_timer_a(cia: &mut Cia, latch: u16, cra: u8) {
+        cia.write(0x04, latch as u8);
+        cia.write(0x05, (latch >> 8) as u8);
+        cia.write(0x0E, cra);
+    }
+
+    fn set_timer_b(cia: &mut Cia, latch: u16, crb: u8) {
+        cia.write(0x06, latch as u8);
+        cia.write(0x07, (latch >> 8) as u8);
+        cia.write(0x0F, crb);
+    }
+
+    #[test]
+    fn timer_a_sets_irq_only_when_masked() {
+        let mut cia = Cia::new();
+        set_timer_a(&mut cia, 2, 0x11); // start + force load
+        cia.tick();
+        cia.tick();
+        assert!(!cia.irq(), "без маски IRQ быть не должно");
+
+        cia.write(0x0D, 0x81); // маска timer A
+        assert!(cia.irq());
+    }
+
+    #[test]
+    fn reading_icr_acknowledges_irq() {
+        let mut cia = Cia::new();
+        set_timer_a(&mut cia, 1, 0x11);
+        cia.write(0x0D, 0x81);
+        cia.tick();
+        assert!(cia.irq());
+
+        let value = cia.read(0x0D);
+        assert_ne!(value & 0x01, 0, "флаг timer A: {value:02X}");
+        assert_ne!(value & 0x80, 0, "бит 7 должен показывать IRQ: {value:02X}");
+        assert!(!cia.irq());
+
+        let value = cia.read(0x0D);
+        assert_eq!(value & 0x80, 0, "после подтверждения IRQ нет");
+    }
+
+    #[test]
+    fn one_shot_timer_stops_after_underflow() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x81);
+        set_timer_a(&mut cia, 1, 0x19); // start + force load + one-shot
+        cia.tick();
+        assert!(cia.irq());
+        cia.read(0x0D);
+        assert!(!cia.irq());
+
+        for _ in 0..10 {
+            cia.tick();
+        }
+        assert!(!cia.irq(), "one-shot не должен перезапускаться");
+    }
+
+    #[test]
+    fn timer_b_counts_mode0_cycles() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x82); // маска timer B
+        set_timer_b(&mut cia, 2, 0x11);
+        cia.tick();
+        assert!(!cia.irq());
+        cia.tick();
+        assert!(cia.irq());
+        let value = cia.read(0x0D);
+        assert_ne!(value & 0x02, 0, "флаг timer B: {value:02X}");
+    }
+
+    #[test]
+    fn timer_b_mode1_counts_timer_a_underflows() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x83); // маска A+B
+        set_timer_a(&mut cia, 1, 0x11);
+        set_timer_b(&mut cia, 1, 0x31); // start + load + INMODE=1
+
+        cia.tick();
+        let value = cia.read(0x0D);
+        assert_ne!(value & 0x01, 0, "A underflow: {value:02X}");
+        assert_ne!(value & 0x02, 0, "B underflow: {value:02X}");
+    }
+
+    #[test]
+    fn force_load_reloads_latch() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x81);
+        set_timer_a(&mut cia, 5, 0x11);
+        for _ in 0..4 {
+            cia.tick();
+        }
+        assert!(!cia.irq(), "до underflow ещё далеко");
+
+        set_timer_a(&mut cia, 5, 0x11); // перезагрузка из latch
+        for _ in 0..4 {
+            cia.tick();
+        }
+        assert!(!cia.irq());
+        cia.tick();
+        assert!(cia.irq(), "после reload должен быть underflow на 5-м такте");
+    }
+
+    #[test]
+    fn port_direction_and_inputs() {
+        let mut cia = Cia::new();
+
+        cia.write(0x02, 0xFF); // DDRA: все выходы
+        cia.write(0x00, 0xAA);
+        assert_eq!(cia.read(0x00), 0xAA);
+        assert_eq!(cia.port_a(), 0xAA);
+
+        cia.write(0x02, 0x00); // DDRA: все входы
+        cia.set_input_a(0x55);
+        assert_eq!(cia.read(0x00), 0x55);
+
+        cia.write(0x03, 0xFF); // DDRB: все выходы
+        cia.write(0x01, 0x0F);
+        assert_eq!(cia.port_b(), 0x0F);
+
+        cia.write(0x03, 0x00);
+        cia.set_input_b(0x3C);
+        assert_eq!(cia.read(0x01), 0x3C);
+    }
+
+    #[test]
+    fn tod_counts_tenths_and_seconds() {
+        let mut cia = Cia::new();
+        for _ in 0..98_525 {
+            cia.tick();
+        }
+        assert_eq!(cia.read(0x08), 0x01, "десятые");
+
+        for _ in 0..(98_525 * 9) {
+            cia.tick();
+        }
+        assert_eq!(cia.read(0x09), 0x01, "секунды");
+        assert_eq!(cia.read(0x08), 0x00, "десятые обнулились");
+    }
+
+    #[test]
+    fn irq_uses_bits_from_the_mask() {
+        let mut cia = Cia::new();
+        set_timer_a(&mut cia, 1, 0x11);
+        cia.tick();
+
+        cia.write(0x0D, 0x04); // маска только TOD
+        assert!(!cia.irq());
+
+        cia.write(0x0D, 0x01); // маска timer A
+        assert!(cia.irq());
+        let value = cia.read(0x0D);
+        assert_ne!(value & 0x01, 0);
+        assert!(!cia.irq());
+    }
+}
