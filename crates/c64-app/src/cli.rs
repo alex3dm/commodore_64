@@ -15,6 +15,8 @@ pub struct CliConfig {
     pub demo_tune: bool,
     pub sid_model: SidModel,
     pub wav: Option<PathBuf>,
+    pub cart: Option<PathBuf>,
+    pub demo_cart: bool,
 }
 
 /// Ошибка разбора аргументов.
@@ -25,6 +27,7 @@ pub enum CliError {
     InvalidNumber { arg: String, value: String },
     InvalidScale(u32),
     InvalidSidModel(String),
+    ConflictingProgram,
 }
 
 impl std::fmt::Display for CliError {
@@ -41,6 +44,10 @@ impl std::fmt::Display for CliError {
             CliError::InvalidSidModel(value) => {
                 write!(f, "модель SID должна быть 6581 или 8580, получено «{value}»")
             }
+            CliError::ConflictingProgram => write!(
+                f,
+                "выберите что-то одно: --cart, --demo-cart или --demo-tune"
+            ),
         }
     }
 }
@@ -58,6 +65,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         demo_tune: false,
         sid_model: SidModel::Mos6581,
         wav: None,
+        cart: None,
+        demo_cart: false,
     };
 
     let mut args = args.into_iter();
@@ -65,6 +74,13 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         match arg.as_str() {
             "--headless" => config.headless = true,
             "--demo-tune" => config.demo_tune = true,
+            "--demo-cart" => config.demo_cart = true,
+            "--cart" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--cart".into()))?;
+                config.cart = Some(PathBuf::from(value));
+            }
             "--sid-model" => {
                 let value = args
                     .next()
@@ -113,6 +129,15 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         }
     }
 
+    let programs = [
+        config.cart.is_some(),
+        config.demo_cart,
+        config.demo_tune,
+    ];
+    if programs.iter().filter(|&&enabled| enabled).count() > 1 {
+        return Err(CliError::ConflictingProgram);
+    }
+
     Ok(config)
 }
 
@@ -138,6 +163,32 @@ mod tests {
         assert!(!cfg.demo_tune);
         assert_eq!(cfg.sid_model, SidModel::Mos6581);
         assert_eq!(cfg.wav, None);
+        assert_eq!(cfg.cart, None);
+        assert!(!cfg.demo_cart);
+    }
+
+    #[test]
+    fn cart_path_is_parsed() {
+        let cfg = parse_args([String::from("--cart"), String::from("game.crt")]).unwrap();
+        assert_eq!(cfg.cart, Some(std::path::PathBuf::from("game.crt")));
+    }
+
+    #[test]
+    fn demo_cart_is_parsed() {
+        let cfg = parse_args([String::from("--demo-cart")]).unwrap();
+        assert!(cfg.demo_cart);
+    }
+
+    #[test]
+    fn cart_and_demo_cart_conflict() {
+        let args = ["--cart", "game.crt", "--demo-cart"].map(String::from);
+        assert_eq!(parse_args(args).unwrap_err(), CliError::ConflictingProgram);
+    }
+
+    #[test]
+    fn cart_and_demo_tune_conflict() {
+        let args = ["--cart", "game.crt", "--demo-tune"].map(String::from);
+        assert_eq!(parse_args(args).unwrap_err(), CliError::ConflictingProgram);
     }
 
     #[test]

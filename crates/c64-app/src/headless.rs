@@ -102,6 +102,8 @@ mod tests {
             demo_tune: false,
             sid_model: c64_core::sid::SidModel::Mos6581,
             wav: None,
+            cart: None,
+            demo_cart: false,
         };
 
         run_headless(config, system).unwrap();
@@ -129,6 +131,8 @@ mod tests {
             demo_tune: false,
             sid_model: c64_core::sid::SidModel::Mos6581,
             wav: Some(path.clone()),
+            cart: None,
+            demo_cart: false,
         };
 
         run_headless(config, system).unwrap();
