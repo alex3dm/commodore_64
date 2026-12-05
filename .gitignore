@@ -15,6 +15,7 @@
 *.tap
 *.t64
 !tests/data/**
+tests/data/6502_functional_test.bin
 
 # macOS
 .DS_Store

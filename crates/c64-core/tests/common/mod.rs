@@ -30,6 +30,21 @@ impl TestBus {
     }
 }
 
+/// Загружает 64K-образ Klaus-теста и проверяет размер.
+pub fn load_klaus_image(path: &std::path::Path) -> Result<Box<[u8; 65536]>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("не удалось прочитать {}: {error}", path.display()))?;
+    let len = bytes.len();
+    if len != 65536 {
+        return Err(format!(
+            "ожидался образ 65536 байт, получено {len}; запустите scripts/fetch-klaus-tests.sh"
+        ));
+    }
+    let mut image = Box::new([0u8; 65536]);
+    image.copy_from_slice(&bytes);
+    Ok(image)
+}
+
 impl Bus for TestBus {
     fn read(&mut self, addr: u16) -> u8 {
         self.ram[addr as usize]
