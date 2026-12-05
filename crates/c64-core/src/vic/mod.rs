@@ -1,16 +1,16 @@
-//! VIC-II 6569: растр и текстовый режим (M2).
-//!
-//! Полные режимы (bitmap, multicolor, ECM, спрайты, badlines) появятся в M3.
-//! Пока VIC умеет то, что нужно KERNAL для загрузки: растр, растровые IRQ,
-//! текстовый экран с CHARGEN, color RAM, бордюром и фоном.
+//! VIC-II 6569: цикловая модель PAL для M3.
 
-use crate::framebuffer::{FB_HEIGHT, FB_WIDTH, Framebuffer};
+mod border;
+mod render;
+mod sprites;
 
-const CYCLES_PER_LINE: u16 = 63;
-const LINES_PER_FRAME: u16 = 312;
+use crate::framebuffer::Framebuffer;
+
+pub(super) const CYCLES_PER_LINE: u16 = 63;
+pub(super) const LINES_PER_FRAME: u16 = 312;
 
 /// Палитра Pepto PAL.
-const PALETTE: [u32; 16] = [
+pub(super) const PALETTE: [u32; 16] = [
     0x000000, 0xFFFFFF, 0x68372B, 0x70A4B2, 0x6F3D86, 0x588D43, 0x352879, 0xB8C76F,
     0x6F4F25, 0x433900, 0x9A6759, 0x444444, 0x6C6C6C, 0x9AD284, 0x6C5EB5, 0x959595,
 ];
@@ -24,10 +24,13 @@ pub struct VicBus<'a> {
 }
 
 pub struct Vic {
-    regs: [u8; 0x40],
-    raster: u16,
+    pub(super) regs: [u8; 0x40],
+    pub(super) raster: u16,
     raster_compare_high: bool,
     cycle: u8,
+    badline: bool,
+    ba_low: bool,
+    rdy_low: bool,
     frame_complete: bool,
     framebuffer: Framebuffer,
 }
@@ -39,6 +42,9 @@ impl Vic {
             raster: 0,
             raster_compare_high: false,
             cycle: 0,
+            badline: false,
+            ba_low: false,
+            rdy_low: false,
             frame_complete: false,
             framebuffer: Framebuffer::new(),
         }
@@ -49,6 +55,9 @@ impl Vic {
         self.raster = 0;
         self.raster_compare_high = false;
         self.cycle = 0;
+        self.badline = false;
+        self.ba_low = false;
+        self.rdy_low = false;
         self.frame_complete = false;
         self.framebuffer.fill(0);
     }
@@ -60,9 +69,7 @@ impl Vic {
                 (self.regs[0x11] & 0x7F) | (((self.raster >> 8) as u8 & 0x01) << 7)
             }
             0x12 => self.raster as u8,
-            0x19 => {
-                (self.regs[0x19] & 0x0F) | if self.irq() { 0x80 } else { 0 }
-            }
+            0x19 => (self.regs[0x19] & 0x0F) | if self.irq() { 0x80 } else { 0 },
             0x1E | 0x1F => 0,
             0x00..=0x2E => self.regs[reg],
             _ => 0xFF,
@@ -76,7 +83,7 @@ impl Vic {
                 self.raster_compare_high = value & 0x80 != 0;
                 self.regs[0x11] = value & 0x7F;
             }
-            0x12 => self.regs[0x12] = value, // значение сравнения растра
+            0x12 => self.regs[0x12] = value,
             0x19 => self.regs[0x19] &= !(value & 0x0F),
             0x00..=0x2E => self.regs[reg] = value,
             _ => {}
@@ -85,7 +92,7 @@ impl Vic {
 
     pub fn tick(&mut self, bus: &mut VicBus) {
         if self.cycle == 0 {
-            self.render_line(self.raster, bus);
+            render::render_line(self, self.raster, bus);
             let compare = ((self.raster_compare_high as u16) << 8) | self.regs[0x12] as u16;
             if self.raster == compare {
                 self.regs[0x19] |= 0x01;
@@ -100,7 +107,12 @@ impl Vic {
                 self.raster = 0;
                 self.frame_complete = true;
             }
+            self.badline = self.badline_condition();
         }
+
+        let active = self.badline && (12..=54).contains(&self.cycle);
+        self.ba_low = active;
+        self.rdy_low = active;
     }
 
     pub fn irq(&self) -> bool {
@@ -115,75 +127,30 @@ impl Vic {
         self.raster
     }
 
+    pub fn cycle_in_line(&self) -> u8 {
+        self.cycle
+    }
+
+    pub fn badline(&self) -> bool {
+        self.badline
+    }
+
+    pub fn ba(&self) -> bool {
+        self.ba_low
+    }
+
+    pub fn rdy(&self) -> bool {
+        self.rdy_low
+    }
+
     pub fn take_frame(&mut self) -> bool {
         std::mem::take(&mut self.frame_complete)
     }
 
-    fn render_line(&mut self, y: u16, bus: &VicBus) {
-        if y >= FB_HEIGHT as u16 {
-            return;
-        }
-
-        let border = (self.regs[0x20] & 0x0F) as usize;
-        for x in 0..FB_WIDTH {
-            self.framebuffer.set(x, y as usize, PALETTE[border]);
-        }
-
-        let rsel = self.regs[0x11] & 0x08 != 0;
-        let den = self.regs[0x11] & 0x10 != 0;
-        let top = if rsel { 35u16 } else { 39 };
-        let height = if rsel { 200u16 } else { 192 };
-        if y < top || y >= top + height {
-            return;
-        }
-
-        let csel = self.regs[0x16] & 0x08 != 0;
-        let left = if csel { 32u16 } else { 40 };
-        let width = if csel { 320u16 } else { 304 };
-        let rows = if rsel { 25u16 } else { 24 };
-        let cols = if csel { 40u16 } else { 38 };
-        let yscroll = (self.regs[0x11] & 0x07) as u16;
-        let xscroll = (self.regs[0x16] & 0x07) as u16;
-        let background = (self.regs[0x21] & 0x0F) as usize;
-
-        if !den {
-            for x in left..left + width {
-                self.framebuffer
-                    .set(x as usize, y as usize, PALETTE[background]);
-            }
-            return;
-        }
-
-        let screen_base = bus
-            .bank_base
-            .wrapping_add(((self.regs[0x18] >> 4) as u16 & 0x0F) << 10);
-        let char_base = bus
-            .bank_base
-            .wrapping_add(((self.regs[0x18] >> 1) as u16 & 0x07) << 11);
-        let line_in_char = ((y - top + yscroll) % 8) as u16;
-        let row = ((y - top + yscroll) / 8) % rows;
-
-        for x in left..left + width {
-            let x_in = x - left + xscroll;
-            let col = (x_in / 8) % cols;
-            let xpix = (x_in % 8) as u16;
-            let screen_index = (row * 40 + col) as usize;
-            let code = bus.ram[(screen_base as usize + screen_index) & 0xFFFF] as u16;
-            let color = (bus.color_ram[screen_index & 0x3FF] & 0x0F) as usize;
-
-            let char_addr = char_base.wrapping_add(code * 8).wrapping_add(line_in_char);
-            let char_offset = char_addr.wrapping_sub(bus.bank_base) & 0x3FFF;
-            let glyph = if (0x1000..0x2000).contains(&char_offset) {
-                bus.chargen[((char_offset - 0x1000) & 0x0FFF) as usize]
-            } else {
-                bus.ram[(char_addr as usize) & 0xFFFF]
-            };
-
-            let bit = (glyph >> (7 - xpix)) & 1;
-            let color_index = if bit != 0 { color } else { background };
-            self.framebuffer
-                .set(x as usize, y as usize, PALETTE[color_index]);
-        }
+    fn badline_condition(&self) -> bool {
+        self.regs[0x11] & 0x10 != 0
+            && (self.raster & 0x07) == (self.regs[0x11] as u16 & 0x07)
+            && (0x30..=0xF7).contains(&self.raster)
     }
 }
 
@@ -256,20 +223,20 @@ mod tests {
         let mut vic = Vic::new();
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        vic.write_register(0xD011, 0x80 | 0x1B); // high bit сравнения + режим
-        vic.write_register(0xD012, 44); // 300 = 256 + 44
+        vic.write_register(0xD011, 0x80 | 0x1B);
+        vic.write_register(0xD012, 44);
         vic.write_register(0xD01A, 0x01);
 
         for _ in 0..(63 * 299) {
             vic.tick(&mut bus);
         }
-        vic.write_register(0xD019, 0x01); // сбросить всё, что было раньше
+        vic.write_register(0xD019, 0x01);
         for _ in 0..64 {
             vic.tick(&mut bus);
         }
 
         assert_eq!(vic.raster(), 300);
-        assert!(vic.irq(), "IRQ на строке 300 должен сработать");
+        assert!(vic.irq());
     }
 
     #[test]
@@ -277,26 +244,26 @@ mod tests {
         let mut ram = [0u8; 65536];
         let mut color_ram = [0u8; 1024];
         let mut chargen = [0u8; 4096];
-        ram[0x0400] = 1; // screen code 'A'
-        color_ram[0] = 1; // белый
+        ram[0x0400] = 1;
+        color_ram[0] = 1;
         for byte in &mut chargen[8..16] {
-            *byte = 0xFF; // сплошной глиф
+            *byte = 0xFF;
         }
 
         let mut vic = Vic::new();
-        vic.write_register(0xD011, 0x1B); // DEN, RSEL, yscroll=3
-        vic.write_register(0xD016, 0x08); // CSEL, xscroll=0
-        vic.write_register(0xD018, 0x15); // screen $0400, char $1000
-        vic.write_register(0xD020, 0x00); // чёрный бордюр
-        vic.write_register(0xD021, 0x06); // синий фон
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x06);
         let mut bus = bus(&ram, &color_ram, &chargen);
 
         for _ in 0..(63 * 35 + 1) {
             vic.tick(&mut bus);
         }
 
-        assert_eq!(vic.framebuffer().get(32, 35), 0x00FF_FFFF, "символ");
-        assert_eq!(vic.framebuffer().get(0, 35), 0x0000_0000, "бордюр");
+        assert_eq!(vic.framebuffer().get(32, 35), 0x00FF_FFFF);
+        assert_eq!(vic.framebuffer().get(0, 35), 0x0000_0000);
     }
 
     #[test]

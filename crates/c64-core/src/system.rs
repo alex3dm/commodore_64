@@ -84,6 +84,7 @@ impl System {
         self.prev_cia2_irq = cia2_irq;
 
         let cpu_port = self.cpu.port_value();
+        self.cpu.set_rdy(self.vic.rdy());
         {
             let mut bus = CpuBus {
                 ram: &mut *self.ram,
@@ -138,5 +139,17 @@ impl System {
 
     pub fn cpu_pc(&self) -> u16 {
         self.cpu.pc()
+    }
+
+    pub fn cpu_cycles(&self) -> u64 {
+        self.cpu.cycles()
+    }
+
+    pub fn vic(&self) -> &Vic {
+        &self.vic
+    }
+
+    pub fn vic_mut(&mut self) -> &mut Vic {
+        &mut self.vic
     }
 }
