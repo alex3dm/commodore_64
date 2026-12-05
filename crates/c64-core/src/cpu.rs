@@ -37,6 +37,7 @@ pub struct TraceEntry {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Implied,
+    Accumulator,
     Immediate,
     ZeroPage,
     ZeroPageX,
@@ -62,6 +63,28 @@ enum Op {
     Sta,
     Stx,
     Sty,
+    Adc,
+    Sbc,
+    And,
+    Ora,
+    Eor,
+    Cmp,
+    Cpx,
+    Cpy,
+    Bit,
+    Asl,
+    Lsr,
+    Rol,
+    Ror,
+    Inc,
+    Dec,
+    Clc,
+    Sec,
+    Cli,
+    Sei,
+    Cld,
+    Sed,
+    Clv,
     Tax,
     Txa,
     Tay,
@@ -93,6 +116,13 @@ enum Op {
 impl Op {
     fn is_store(self) -> bool {
         matches!(self, Op::Sta | Op::Stx | Op::Sty)
+    }
+
+    fn is_rmw(self) -> bool {
+        matches!(
+            self,
+            Op::Asl | Op::Lsr | Op::Rol | Op::Ror | Op::Inc | Op::Dec
+        )
     }
 }
 
@@ -130,6 +160,7 @@ pub struct Cpu6510 {
     phase: u8,
     addr: u16,
     ptr: u16,
+    temp: u8,
 
     trace: Option<TraceRing>,
 }
@@ -157,6 +188,7 @@ impl Cpu6510 {
             phase: 0,
             addr: 0,
             ptr: 0,
+            temp: 0,
             trace: None,
         }
     }
@@ -186,6 +218,7 @@ impl Cpu6510 {
         self.phase = 0;
         self.addr = 0;
         self.ptr = 0;
+        self.temp = 0;
 
         if let Some(trace) = &mut self.trace {
             trace.entries.clear();
@@ -331,6 +364,113 @@ impl Cpu6510 {
             0x94 => (Sty, ZeroPageX),
             0x8C => (Sty, Absolute),
 
+            0x69 => (Adc, Immediate),
+            0x65 => (Adc, ZeroPage),
+            0x75 => (Adc, ZeroPageX),
+            0x6D => (Adc, Absolute),
+            0x7D => (Adc, AbsoluteX),
+            0x79 => (Adc, AbsoluteY),
+            0x61 => (Adc, IndirectX),
+            0x71 => (Adc, IndirectY),
+
+            0xE9 => (Sbc, Immediate),
+            0xE5 => (Sbc, ZeroPage),
+            0xF5 => (Sbc, ZeroPageX),
+            0xED => (Sbc, Absolute),
+            0xFD => (Sbc, AbsoluteX),
+            0xF9 => (Sbc, AbsoluteY),
+            0xE1 => (Sbc, IndirectX),
+            0xF1 => (Sbc, IndirectY),
+
+            0x29 => (And, Immediate),
+            0x25 => (And, ZeroPage),
+            0x35 => (And, ZeroPageX),
+            0x2D => (And, Absolute),
+            0x3D => (And, AbsoluteX),
+            0x39 => (And, AbsoluteY),
+            0x21 => (And, IndirectX),
+            0x31 => (And, IndirectY),
+
+            0x09 => (Ora, Immediate),
+            0x05 => (Ora, ZeroPage),
+            0x15 => (Ora, ZeroPageX),
+            0x0D => (Ora, Absolute),
+            0x1D => (Ora, AbsoluteX),
+            0x19 => (Ora, AbsoluteY),
+            0x01 => (Ora, IndirectX),
+            0x11 => (Ora, IndirectY),
+
+            0x49 => (Eor, Immediate),
+            0x45 => (Eor, ZeroPage),
+            0x55 => (Eor, ZeroPageX),
+            0x4D => (Eor, Absolute),
+            0x5D => (Eor, AbsoluteX),
+            0x59 => (Eor, AbsoluteY),
+            0x41 => (Eor, IndirectX),
+            0x51 => (Eor, IndirectY),
+
+            0xC9 => (Cmp, Immediate),
+            0xC5 => (Cmp, ZeroPage),
+            0xD5 => (Cmp, ZeroPageX),
+            0xCD => (Cmp, Absolute),
+            0xDD => (Cmp, AbsoluteX),
+            0xD9 => (Cmp, AbsoluteY),
+            0xC1 => (Cmp, IndirectX),
+            0xD1 => (Cmp, IndirectY),
+
+            0xE0 => (Cpx, Immediate),
+            0xE4 => (Cpx, ZeroPage),
+            0xEC => (Cpx, Absolute),
+
+            0xC0 => (Cpy, Immediate),
+            0xC4 => (Cpy, ZeroPage),
+            0xCC => (Cpy, Absolute),
+
+            0x24 => (Bit, ZeroPage),
+            0x2C => (Bit, Absolute),
+
+            0x0A => (Asl, Accumulator),
+            0x06 => (Asl, ZeroPage),
+            0x16 => (Asl, ZeroPageX),
+            0x0E => (Asl, Absolute),
+            0x1E => (Asl, AbsoluteX),
+
+            0x4A => (Lsr, Accumulator),
+            0x46 => (Lsr, ZeroPage),
+            0x56 => (Lsr, ZeroPageX),
+            0x4E => (Lsr, Absolute),
+            0x5E => (Lsr, AbsoluteX),
+
+            0x2A => (Rol, Accumulator),
+            0x26 => (Rol, ZeroPage),
+            0x36 => (Rol, ZeroPageX),
+            0x2E => (Rol, Absolute),
+            0x3E => (Rol, AbsoluteX),
+
+            0x6A => (Ror, Accumulator),
+            0x66 => (Ror, ZeroPage),
+            0x76 => (Ror, ZeroPageX),
+            0x6E => (Ror, Absolute),
+            0x7E => (Ror, AbsoluteX),
+
+            0xE6 => (Inc, ZeroPage),
+            0xF6 => (Inc, ZeroPageX),
+            0xEE => (Inc, Absolute),
+            0xFE => (Inc, AbsoluteX),
+
+            0xC6 => (Dec, ZeroPage),
+            0xD6 => (Dec, ZeroPageX),
+            0xCE => (Dec, Absolute),
+            0xDE => (Dec, AbsoluteX),
+
+            0x18 => (Clc, Implied),
+            0x38 => (Sec, Implied),
+            0x58 => (Cli, Implied),
+            0x78 => (Sei, Implied),
+            0xD8 => (Cld, Implied),
+            0xF8 => (Sed, Implied),
+            0xB8 => (Clv, Implied),
+
             0xAA => (Tax, Implied),
             0x8A => (Txa, Implied),
             0xA8 => (Tay, Implied),
@@ -377,54 +517,121 @@ impl Cpu6510 {
                 self.apply_implied(op);
                 true
             }
+            Accumulator => {
+                self.apply_rmw_accumulator(op);
+                true
+            }
             Immediate => {
                 let value = self.read(bus, self.pc);
                 self.pc = self.pc.wrapping_add(1);
                 self.apply_read(op, value);
                 true
             }
-            ZeroPage => match self.phase {
-                0 => {
-                    self.addr = self.read(bus, self.pc) as u16;
-                    self.pc = self.pc.wrapping_add(1);
-                    self.phase = 1;
-                    false
+            ZeroPage => {
+                if op.is_rmw() {
+                    match self.phase {
+                        0 => {
+                            self.addr = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.phase = 1;
+                            false
+                        }
+                        1 => {
+                            self.temp = self.read(bus, self.addr);
+                            self.phase = 2;
+                            false
+                        }
+                        2 => {
+                            self.write(bus, self.addr, self.temp);
+                            self.phase = 3;
+                            false
+                        }
+                        _ => {
+                            let new_value = self.rmw_new(op, self.temp);
+                            self.write(bus, self.addr, new_value);
+                            true
+                        }
+                    }
+                } else {
+                    match self.phase {
+                        0 => {
+                            self.addr = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.phase = 1;
+                            false
+                        }
+                        _ => {
+                            self.access(bus, op);
+                            true
+                        }
+                    }
                 }
-                _ => {
-                    self.access(bus, op);
-                    true
-                }
-            },
+            }
             ZeroPageX => self.step_zero_page_indexed(bus, op, self.x),
             ZeroPageY => self.step_zero_page_indexed(bus, op, self.y),
-            Absolute => match self.phase {
-                0 => {
-                    self.addr = self.read(bus, self.pc) as u16;
-                    self.pc = self.pc.wrapping_add(1);
-                    self.phase = 1;
-                    false
-                }
-                1 => {
-                    let hi = self.read(bus, self.pc) as u16;
-                    self.pc = self.pc.wrapping_add(1);
-                    self.addr |= hi << 8;
-                    if op == Op::Jmp {
-                        self.pc = self.addr;
-                        true
-                    } else {
-                        self.phase = 2;
-                        false
+            Absolute => {
+                if op.is_rmw() {
+                    match self.phase {
+                        0 => {
+                            self.addr = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.phase = 1;
+                            false
+                        }
+                        1 => {
+                            let hi = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.addr |= hi << 8;
+                            self.phase = 2;
+                            false
+                        }
+                        2 => {
+                            self.temp = self.read(bus, self.addr);
+                            self.phase = 3;
+                            false
+                        }
+                        3 => {
+                            self.write(bus, self.addr, self.temp);
+                            self.phase = 4;
+                            false
+                        }
+                        _ => {
+                            let new_value = self.rmw_new(op, self.temp);
+                            self.write(bus, self.addr, new_value);
+                            true
+                        }
+                    }
+                } else {
+                    match self.phase {
+                        0 => {
+                            self.addr = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.phase = 1;
+                            false
+                        }
+                        1 => {
+                            let hi = self.read(bus, self.pc) as u16;
+                            self.pc = self.pc.wrapping_add(1);
+                            self.addr |= hi << 8;
+                            if op == Op::Jmp {
+                                self.pc = self.addr;
+                                true
+                            } else {
+                                self.phase = 2;
+                                false
+                            }
+                        }
+                        _ => {
+                            if op == Op::Jmp {
+                                self.pc = self.addr;
+                            } else {
+                                self.access(bus, op);
+                            }
+                            true
+                        }
                     }
                 }
-                _ => {
-                    if op == Op::Jmp {
-                        self.pc = self.addr;
-                    } else {
-                        self.access(bus, op);
-                    }
-                    true
-                }
-            },
+            }
             AbsoluteX => self.step_absolute_indexed(bus, op, self.x),
             AbsoluteY => self.step_absolute_indexed(bus, op, self.y),
             IndirectX => match self.phase {
@@ -672,22 +879,54 @@ impl Cpu6510 {
         op: Op,
         index: u8,
     ) -> bool {
-        match self.phase {
-            0 => {
-                self.addr = self.read(bus, self.pc) as u16;
-                self.pc = self.pc.wrapping_add(1);
-                self.phase = 1;
-                false
+        if op.is_rmw() {
+            match self.phase {
+                0 => {
+                    self.addr = self.read(bus, self.pc) as u16;
+                    self.pc = self.pc.wrapping_add(1);
+                    self.phase = 1;
+                    false
+                }
+                1 => {
+                    let _ = self.read(bus, self.addr);
+                    self.addr = self.addr.wrapping_add(index as u16) & 0xFF;
+                    self.phase = 2;
+                    false
+                }
+                2 => {
+                    self.temp = self.read(bus, self.addr);
+                    self.phase = 3;
+                    false
+                }
+                3 => {
+                    self.write(bus, self.addr, self.temp);
+                    self.phase = 4;
+                    false
+                }
+                _ => {
+                    let new_value = self.rmw_new(op, self.temp);
+                    self.write(bus, self.addr, new_value);
+                    true
+                }
             }
-            1 => {
-                let _ = self.read(bus, self.addr);
-                self.addr = self.addr.wrapping_add(index as u16) & 0xFF;
-                self.phase = 2;
-                false
-            }
-            _ => {
-                self.access(bus, op);
-                true
+        } else {
+            match self.phase {
+                0 => {
+                    self.addr = self.read(bus, self.pc) as u16;
+                    self.pc = self.pc.wrapping_add(1);
+                    self.phase = 1;
+                    false
+                }
+                1 => {
+                    let _ = self.read(bus, self.addr);
+                    self.addr = self.addr.wrapping_add(index as u16) & 0xFF;
+                    self.phase = 2;
+                    false
+                }
+                _ => {
+                    self.access(bus, op);
+                    true
+                }
             }
         }
     }
@@ -713,7 +952,7 @@ impl Cpu6510 {
                 let dummy = (self.addr & 0xFF00) | (effective & 0xFF);
                 let cross = (self.addr & 0x00FF) + index > 0xFF;
 
-                if op.is_store() {
+                if op.is_rmw() || op.is_store() {
                     let _ = self.read(bus, dummy);
                     self.addr = effective;
                     self.phase = 3;
@@ -730,14 +969,29 @@ impl Cpu6510 {
                     }
                 }
             }
-            _ => {
-                if op.is_store() {
+            3 => {
+                if op.is_rmw() {
+                    self.temp = self.read(bus, self.addr);
+                    self.phase = 4;
+                    false
+                } else if op.is_store() {
                     let value = self.store_value(op);
                     self.write(bus, self.addr, value);
+                    true
                 } else {
                     let value = self.read(bus, self.addr);
                     self.apply_read(op, value);
+                    true
                 }
+            }
+            4 => {
+                self.write(bus, self.addr, self.temp);
+                self.phase = 5;
+                false
+            }
+            _ => {
+                let new_value = self.rmw_new(op, self.temp);
+                self.write(bus, self.addr, new_value);
                 true
             }
         }
@@ -795,6 +1049,13 @@ impl Cpu6510 {
                 self.y = self.y.wrapping_sub(1);
                 self.set_nz(self.y);
             }
+            Op::Clc => self.p &= !FLAG_C,
+            Op::Sec => self.p |= FLAG_C,
+            Op::Cli => self.p &= !FLAG_I,
+            Op::Sei => self.p |= FLAG_I,
+            Op::Cld => self.p &= !FLAG_D,
+            Op::Sed => self.p |= FLAG_D,
+            Op::Clv => self.p &= !FLAG_V,
             _ => unreachable!("Implied не поддерживает {op:?}"),
         }
     }
@@ -812,6 +1073,35 @@ impl Cpu6510 {
             Op::Ldy => {
                 self.y = value;
                 self.set_nz(value);
+            }
+            Op::Adc => self.adc(value),
+            Op::Sbc => self.sbc(value),
+            Op::And => {
+                self.a &= value;
+                self.set_nz(self.a);
+            }
+            Op::Ora => {
+                self.a |= value;
+                self.set_nz(self.a);
+            }
+            Op::Eor => {
+                self.a ^= value;
+                self.set_nz(self.a);
+            }
+            Op::Cmp => self.compare(self.a, value),
+            Op::Cpx => self.compare(self.x, value),
+            Op::Cpy => self.compare(self.y, value),
+            Op::Bit => {
+                self.p &= !(FLAG_N | FLAG_V | FLAG_Z);
+                if self.a & value == 0 {
+                    self.p |= FLAG_Z;
+                }
+                if value & 0x80 != 0 {
+                    self.p |= FLAG_N;
+                }
+                if value & 0x40 != 0 {
+                    self.p |= FLAG_V;
+                }
             }
             _ => unreachable!("чтение не поддерживает {op:?}"),
         }
@@ -848,6 +1138,137 @@ impl Cpu6510 {
         if value & 0x80 != 0 {
             self.p |= FLAG_N;
         }
+    }
+
+    fn set_carry(&mut self, set: bool) {
+        if set {
+            self.p |= FLAG_C;
+        } else {
+            self.p &= !FLAG_C;
+        }
+    }
+
+    fn compare(&mut self, register: u8, value: u8) {
+        let result = register.wrapping_sub(value);
+        self.p &= !(FLAG_C | FLAG_N | FLAG_Z);
+        if register >= value {
+            self.p |= FLAG_C;
+        }
+        self.set_nz(result);
+    }
+
+    fn adc(&mut self, value: u8) {
+        let carry_in = (self.p & FLAG_C != 0) as u16;
+        let binary_sum = self.a as u16 + value as u16 + carry_in;
+        let binary_result = binary_sum as u8;
+        let overflow = (!(self.a ^ value) & (self.a ^ binary_result) & 0x80) != 0;
+
+        if self.p & FLAG_D != 0 {
+            let mut lo = (self.a & 0x0F) as u16 + (value & 0x0F) as u16 + carry_in;
+            if lo > 0x09 {
+                lo += 0x06;
+            }
+            let mut hi = (self.a >> 4) as u16 + (value >> 4) as u16;
+            if lo > 0x0F {
+                hi += 1;
+            }
+            let carry_out = hi > 0x09;
+            if carry_out {
+                hi += 0x06;
+            }
+            self.a = (((hi & 0x0F) as u8) << 4) | ((lo & 0x0F) as u8);
+            self.p &= !(FLAG_C | FLAG_V);
+            if carry_out {
+                self.p |= FLAG_C;
+            }
+            if overflow {
+                self.p |= FLAG_V;
+            }
+            self.set_nz(binary_result);
+        } else {
+            self.a = binary_result;
+            self.p &= !(FLAG_C | FLAG_V);
+            if binary_sum > 0xFF {
+                self.p |= FLAG_C;
+            }
+            if overflow {
+                self.p |= FLAG_V;
+            }
+            self.set_nz(binary_result);
+        }
+    }
+
+    fn sbc(&mut self, value: u8) {
+        let borrow = if self.p & FLAG_C != 0 { 0i16 } else { 1i16 };
+        let binary_diff = self.a as i16 - value as i16 - borrow;
+        let binary_result = binary_diff as u8;
+        let overflow = ((self.a ^ value) & (self.a ^ binary_result) & 0x80) != 0;
+
+        if self.p & FLAG_D != 0 {
+            let mut lo = (self.a & 0x0F) as i16 - (value & 0x0F) as i16 - borrow;
+            let mut hi = (self.a >> 4) as i16 - (value >> 4) as i16;
+            if lo < 0 {
+                lo -= 0x06;
+                hi -= 1;
+            }
+            if hi < 0 {
+                hi -= 0x06;
+            }
+            self.a = (((hi & 0x0F) as u8) << 4) | ((lo & 0x0F) as u8);
+            self.p &= !(FLAG_C | FLAG_V);
+            if binary_diff >= 0 {
+                self.p |= FLAG_C;
+            }
+            if overflow {
+                self.p |= FLAG_V;
+            }
+            self.set_nz(binary_result);
+        } else {
+            self.a = binary_result;
+            self.p &= !(FLAG_C | FLAG_V);
+            if binary_diff >= 0 {
+                self.p |= FLAG_C;
+            }
+            if overflow {
+                self.p |= FLAG_V;
+            }
+            self.set_nz(binary_result);
+        }
+    }
+
+    fn apply_rmw_accumulator(&mut self, op: Op) {
+        let new_value = self.rmw_new(op, self.a);
+        self.a = new_value;
+    }
+
+    fn rmw_new(&mut self, op: Op, value: u8) -> u8 {
+        let result = match op {
+            Op::Asl => {
+                self.set_carry(value & 0x80 != 0);
+                value << 1
+            }
+            Op::Lsr => {
+                self.set_carry(value & 1 != 0);
+                value >> 1
+            }
+            Op::Rol => {
+                let carry_out = value & 0x80 != 0;
+                let carry_in = (self.p & FLAG_C != 0) as u8;
+                self.set_carry(carry_out);
+                (value << 1) | carry_in
+            }
+            Op::Ror => {
+                let carry_out = value & 1 != 0;
+                let carry_in = (self.p & FLAG_C != 0) as u8;
+                self.set_carry(carry_out);
+                (value >> 1) | (carry_in << 7)
+            }
+            Op::Inc => value.wrapping_add(1),
+            Op::Dec => value.wrapping_sub(1),
+            _ => unreachable!("RMW не поддерживает {op:?}"),
+        };
+        self.set_nz(result);
+        result
     }
 
     fn push(&mut self, bus: &mut impl Bus, value: u8) {

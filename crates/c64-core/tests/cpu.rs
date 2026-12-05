@@ -1,6 +1,6 @@
 mod common;
 
-use c64_core::cpu::{Cpu6510, FLAG_B, FLAG_I, FLAG_N, FLAG_U, FLAG_V, FLAG_Z};
+use c64_core::cpu::{Cpu6510, FLAG_B, FLAG_C, FLAG_I, FLAG_N, FLAG_U, FLAG_V, FLAG_Z};
 use common::{TestBus, run_one};
 
 #[test]
@@ -444,4 +444,290 @@ fn nop_preserves_registers_and_flags() {
     let before = (cpu.a(), cpu.x(), cpu.y(), cpu.sp(), cpu.p());
     run_one(&mut cpu, &mut bus);
     assert_eq!((cpu.a(), cpu.x(), cpu.y(), cpu.sp(), cpu.p()), before);
+}
+
+#[test]
+fn adc_binary_overflow_and_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$50 ; CLC ; ADC #$50
+    bus.load(0x0200, &[0xA9, 0x50, 0x18, 0x69, 0x50]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0xA0);
+    assert_ne!(cpu.p() & FLAG_V, 0);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn adc_binary_carry_out_sets_carry_and_zero() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$FF ; CLC ; ADC #$01
+    bus.load(0x0200, &[0xA9, 0xFF, 0x18, 0x69, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x00);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn adc_decimal_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$99 ; SED ; CLC ; ADC #$01 → $00, C=1
+    bus.load(0x0200, &[0xA9, 0x99, 0xF8, 0x18, 0x69, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x00);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn sbc_binary_without_borrow_sets_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$50 ; SEC ; SBC #$10
+    bus.load(0x0200, &[0xA9, 0x50, 0x38, 0xE9, 0x10]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x40);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_eq!(cpu.p() & FLAG_V, 0);
+}
+
+#[test]
+fn sbc_binary_borrow_clears_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$00 ; SEC ; SBC #$01
+    bus.load(0x0200, &[0xA9, 0x00, 0x38, 0xE9, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0xFF);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn sbc_decimal_borrow() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$00 ; SED ; SEC ; SBC #$01 → $99, C=0
+    bus.load(0x0200, &[0xA9, 0x00, 0xF8, 0x38, 0xE9, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x99);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn logical_ops_and_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$F0 ; AND #$3C ; ORA #$03 ; EOR #$FF
+    bus.load(0x0200, &[0xA9, 0xF0, 0x29, 0x3C, 0x09, 0x03, 0x49, 0xFF]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0xCC);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn compare_ops_set_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$10 ; CMP #$10 ; LDA #$0F ; CMP #$10 ; LDX #$80 ; CPX #$80 ; LDY #$00 ; CPY #$01
+    bus.load(
+        0x0200,
+        &[
+            0xA9, 0x10, 0xC9, 0x10, 0xA9, 0x0F, 0xC9, 0x10, 0xA2, 0x80, 0xE0, 0x80, 0xA0, 0x00,
+            0xC0, 0x01,
+        ],
+    );
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn bit_sets_n_v_and_z() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$00 ; BIT $0300, в памяти $C0
+    bus.ram[0x0300] = 0xC0;
+    bus.load(0x0200, &[0xA9, 0x00, 0x2C, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.a(), 0x00);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+    assert_ne!(cpu.p() & FLAG_V, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn asl_accumulator_sets_carry_and_zero() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$80 ; ASL A
+    bus.load(0x0200, &[0xA9, 0x80, 0x0A]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.a(), 0x00);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn rol_uses_carry_in() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // SEC ; LDA #$80 ; ROL A
+    bus.load(0x0200, &[0x38, 0xA9, 0x80, 0x2A]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x01);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn lsr_and_ror_use_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$01 ; LSR A ; LDA #$01 ; ROR A
+    bus.load(0x0200, &[0xA9, 0x01, 0x4A, 0xA9, 0x01, 0x6A]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x80);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn rmw_zero_page_takes_five_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0020] = 0x80;
+    bus.load(0x0200, &[0x06, 0x20]); // ASL $20
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(bus.ram[0x0020], 0x00);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn inc_dec_memory_wrap() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0xFF;
+    // INC $0300 ; DEC $0300
+    bus.load(0x0200, &[0xEE, 0x00, 0x03, 0xCE, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(bus.ram[0x0300], 0x00);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6);
+    assert_eq!(bus.ram[0x0300], 0xFF);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn rmw_absolute_x_takes_seven_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0401] = 0x40;
+    // LDX #$01 ; ASL $0400,X
+    bus.load(0x0200, &[0xA2, 0x01, 0x1E, 0x00, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 7);
+    assert_eq!(bus.ram[0x0401], 0x80);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn adc_absolute_x_page_cross_is_five_cycles() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$01 ; LDA #$00 ; CLC ; ADC $04FF,X
+    bus.ram[0x0500] = 0x01;
+    bus.load(0x0200, &[0xA2, 0x01, 0xA9, 0x00, 0x18, 0x7D, 0xFF, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    assert_eq!(cpu.a(), 0x01);
+}
+
+#[test]
+fn flag_instructions_toggle_bits() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // SEC; CLC; SED; CLD; SEI; CLI; LDA #$40; PHA; PLP; CLV
+    bus.load(
+        0x0200,
+        &[0x38, 0x18, 0xF8, 0xD8, 0x78, 0x58, 0xA9, 0x40, 0x48, 0x28, 0xB8],
+    );
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & 0x08, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & 0x08, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & FLAG_I, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & FLAG_I, 0);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_ne!(cpu.p() & FLAG_V, 0);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.p() & FLAG_V, 0);
 }
