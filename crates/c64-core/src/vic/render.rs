@@ -26,9 +26,6 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let ecm = vic.regs[0x11] & 0x40 != 0;
     let bmm = vic.regs[0x11] & 0x20 != 0;
     let mcm = vic.regs[0x16] & 0x10 != 0;
-    let screen_base = bus
-        .bank_base
-        .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
     let bitmap_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
@@ -44,8 +41,8 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         let col = (x_in / 8) % window.cols;
         let xpix = (x_in % 8) as u16;
         let screen_index = (row * 40 + col) as usize;
-        let screen_byte = bus.ram[(screen_base as usize + screen_index) & 0xFFFF];
-        let color_nibble = (bus.color_ram[screen_index & 0x3FF] & 0x0F) as usize;
+        let screen_byte = vic.video_matrix[col as usize];
+        let color_nibble = (vic.color_matrix[col as usize] & 0x0F) as usize;
 
         let (color_index, is_foreground) = if invalid {
             (0, false)
@@ -80,6 +77,29 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     }
 
     sprites::render(vic, y, bus, &foreground);
+}
+
+/// c-access на badline: заполняет видео-матрицу и color RAM на строку.
+pub(super) fn fill_matrix(vic: &mut Vic, bus: &VicBus) {
+    let rsel = vic.regs[0x11] & 0x08 != 0;
+    let top = if rsel { 35 } else { 39 };
+    let rows = if rsel { 25 } else { 24 };
+    let yscroll = (vic.regs[0x11] & 0x07) as u16;
+    let y = vic.raster;
+    if y < top {
+        return;
+    }
+    let row = ((y - top + yscroll) / 8) % rows;
+    let screen_base = bus
+        .bank_base
+        .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
+
+    for col in 0..40usize {
+        let screen_index = row as usize * 40 + col;
+        vic.video_matrix[col] =
+            bus.ram[(screen_base as usize + screen_index) & 0xFFFF];
+        vic.color_matrix[col] = bus.color_ram[screen_index & 0x3FF] & 0x0F;
+    }
 }
 
 fn render_text_pixel(
@@ -201,6 +221,10 @@ mod tests {
     }
 
     fn render(vic: &mut Vic, bus: &VicBus) {
+        for col in 0..40 {
+            vic.video_matrix[col] = bus.ram[0x0400 + col];
+            vic.color_matrix[col] = bus.color_ram[col] & 0x0F;
+        }
         render_line(vic, 35, bus);
     }
 
@@ -302,6 +326,67 @@ mod tests {
         render(&mut vic, &mut bus);
 
         assert_eq!(vic.framebuffer().get(32, 35), PALETTE[6]);
+    }
+
+    #[test]
+    fn xscroll_shifts_pixels() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        ram[0x0400] = 1;
+        color_ram[0] = 1;
+        chargen[8 + 3] = 0x40; // пиксель в позиции 1
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x09); // CSEL + xscroll=1
+        vic.write_register(0xD018, 0x15);
+        let mut bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
+        render(&mut vic, &mut bus);
+
+        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[1]);
+    }
+
+    #[test]
+    fn invalid_ecm_bmm_mcm_is_black() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        ram[0x0400] = 1;
+        color_ram[0] = 1;
+        chargen[8..16].fill(0xFF);
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x7B); // ECM+BMM
+        vic.write_register(0xD016, 0x18); // +MCM
+        let mut bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
+        render(&mut vic, &mut bus);
+
+        assert_eq!(vic.framebuffer().get(32, 35), 0);
+    }
+
+    #[test]
+    fn badline_caches_video_matrix_and_color_ram() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        ram[0x0400 + 80] = 0x2A;
+        color_ram[80] = 0x03;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD018, 0x15);
+        vic.raster = 51; // первая badline для yscroll=3
+        let bus = VicBus {
+            ram: &ram,
+            color_ram: &color_ram,
+            chargen: &chargen,
+            bank_base: 0,
+        };
+        fill_matrix(&mut vic, &bus);
+
+        assert_eq!(vic.video_matrix[0], 0x2A);
+        assert_eq!(vic.color_matrix[0], 0x03);
     }
 
     #[test]

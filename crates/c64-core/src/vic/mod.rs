@@ -31,6 +31,8 @@ pub struct Vic {
     badline: bool,
     ba_low: bool,
     rdy_low: bool,
+    pub(super) video_matrix: [u8; 40],
+    pub(super) color_matrix: [u8; 40],
     sprite_sprite_collisions: u8,
     sprite_data_collisions: u8,
     frame_complete: bool,
@@ -47,6 +49,8 @@ impl Vic {
             badline: false,
             ba_low: false,
             rdy_low: false,
+            video_matrix: [0; 40],
+            color_matrix: [0; 40],
             sprite_sprite_collisions: 0,
             sprite_data_collisions: 0,
             frame_complete: false,
@@ -62,6 +66,8 @@ impl Vic {
         self.badline = false;
         self.ba_low = false;
         self.rdy_low = false;
+        self.video_matrix = [0; 40];
+        self.color_matrix = [0; 40];
         self.sprite_sprite_collisions = 0;
         self.sprite_data_collisions = 0;
         self.frame_complete = false;
@@ -108,6 +114,9 @@ impl Vic {
 
     pub fn tick(&mut self, bus: &mut VicBus) {
         if self.cycle == 0 {
+            if self.badline {
+                render::fill_matrix(self, bus);
+            }
             render::render_line(self, self.raster, bus);
             let compare = ((self.raster_compare_high as u16) << 8) | self.regs[0x12] as u16;
             if self.raster == compare {
@@ -260,8 +269,8 @@ mod tests {
         let mut ram = [0u8; 65536];
         let mut color_ram = [0u8; 1024];
         let mut chargen = [0u8; 4096];
-        ram[0x0400] = 1;
-        color_ram[0] = 1;
+        ram[0x0400 + 80] = 1;
+        color_ram[80] = 1;
         for byte in &mut chargen[8..16] {
             *byte = 0xFF;
         }
@@ -274,12 +283,12 @@ mod tests {
         vic.write_register(0xD021, 0x06);
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        for _ in 0..(63 * 35 + 1) {
+        for _ in 0..(63 * 51 + 1) {
             vic.tick(&mut bus);
         }
 
-        assert_eq!(vic.framebuffer().get(32, 35), 0x00FF_FFFF);
-        assert_eq!(vic.framebuffer().get(0, 35), 0x0000_0000);
+        assert_eq!(vic.framebuffer().get(32, 51), 0x00FF_FFFF);
+        assert_eq!(vic.framebuffer().get(0, 51), 0x0000_0000);
     }
 
     #[test]
@@ -289,8 +298,8 @@ mod tests {
             let mut ram = [0u8; 65536];
             let mut color_ram = [0u8; 1024];
             let mut chargen = [0u8; 4096];
-            ram[bank_base as usize + 0x0400] = 1;
-            color_ram[0] = 1;
+            ram[bank_base as usize + 0x0400 + 80] = 1;
+            color_ram[80] = 1;
             for byte in &mut chargen[8..16] {
                 *byte = 0xFF;
             }
@@ -308,12 +317,12 @@ mod tests {
                 bank_base,
             };
 
-            for _ in 0..(63 * 35 + 1) {
+            for _ in 0..(63 * 51 + 1) {
                 vic.tick(&mut bus);
             }
 
             assert_eq!(
-                vic.framebuffer().get(32, 35),
+                vic.framebuffer().get(32, 51),
                 0x00FF_FFFF,
                 "CHARGEN в банке {bank}"
             );

@@ -128,6 +128,10 @@ mod tests {
     }
 
     fn draw(vic: &mut Vic, ram: &[u8; 65536], color_ram: &[u8; 1024], chargen: &[u8; 4096]) {
+        for col in 0..40 {
+            vic.video_matrix[col] = ram[0x0400 + 2 * 40 + col];
+            vic.color_matrix[col] = color_ram[2 * 40 + col] & 0x0F;
+        }
         let bus = VicBus {
             ram,
             color_ram,
@@ -200,6 +204,43 @@ mod tests {
         assert_eq!(vic.framebuffer().get(104, 50), PALETTE[2]);
         assert_eq!(vic.framebuffer().get(108, 50), PALETTE[5]);
         assert_eq!(vic.framebuffer().get(112, 50), PALETTE[6]);
+    }
+
+    #[test]
+    fn sprite_uses_ninth_x_bit() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        prepare_pointer(&mut ram, 0x20);
+        ram[0x0800] = 0x80;
+
+        let mut vic = setup();
+        vic.write_register(0xD000, 44); // 300 = 256 + 44
+        vic.write_register(0xD010, 0x01);
+        vic.write_register(0xD001, 50);
+        vic.write_register(0xD015, 0x01);
+        vic.write_register(0xD027, 0x02);
+        draw(&mut vic, &ram, &color_ram, &chargen);
+
+        assert_eq!(vic.framebuffer().get(300, 50), PALETTE[2]);
+    }
+
+    #[test]
+    fn sprite_is_clipped_by_border() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        prepare_pointer(&mut ram, 0x20);
+        ram[0x0800] = 0x80;
+
+        let mut vic = setup();
+        vic.write_register(0xD000, 0);
+        vic.write_register(0xD001, 50);
+        vic.write_register(0xD015, 0x01);
+        vic.write_register(0xD027, 0x02);
+        draw(&mut vic, &ram, &color_ram, &chargen);
+
+        assert_eq!(vic.framebuffer().get(0, 50), PALETTE[0]);
     }
 
     #[test]
