@@ -5,15 +5,27 @@
 use c64_core::bus::Bus;
 use c64_core::cpu::Cpu6510;
 
+/// Одно обращение к тестовой шине.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusAccess {
+    pub addr: u16,
+    pub write: bool,
+    pub value: u8,
+}
+
 /// Простая 64K-память для тестов.
 pub struct TestBus {
     pub ram: Box<[u8; 0x10000]>,
+    recording: bool,
+    pub accesses: Vec<BusAccess>,
 }
 
 impl TestBus {
     pub fn new() -> Self {
         Self {
             ram: Box::new([0; 0x10000]),
+            recording: false,
+            accesses: Vec::new(),
         }
     }
 
@@ -27,6 +39,22 @@ impl TestBus {
         self.ram[0xFFFC] = addr as u8;
         self.ram[0xFFFD] = (addr >> 8) as u8;
         cpu.reset(self);
+    }
+
+    /// Начинает записывать обращения к шине.
+    pub fn start_recording(&mut self) {
+        self.accesses.clear();
+        self.recording = true;
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.recording = false;
+    }
+
+    fn log(&mut self, addr: u16, write: bool, value: u8) {
+        if self.recording {
+            self.accesses.push(BusAccess { addr, write, value });
+        }
     }
 }
 
@@ -47,10 +75,13 @@ pub fn load_klaus_image(path: &std::path::Path) -> Result<Box<[u8; 65536]>, Stri
 
 impl Bus for TestBus {
     fn read(&mut self, addr: u16) -> u8 {
-        self.ram[addr as usize]
+        let value = self.ram[addr as usize];
+        self.log(addr, false, value);
+        value
     }
 
     fn write(&mut self, addr: u16, value: u8) {
+        self.log(addr, true, value);
         self.ram[addr as usize] = value;
     }
 }

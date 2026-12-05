@@ -1191,3 +1191,80 @@ fn all_256_opcodes_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn dummy_read_on_page_cross_is_visible_on_bus() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0500] = 0x6B;
+    // LDX #$01 ; LDA $04FF,X → $0500, dummy read из $0400
+    bus.load(0x0200, &[0xA2, 0x01, 0xBD, 0xFF, 0x04]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+
+    bus.start_recording();
+    run_one(&mut cpu, &mut bus);
+    bus.stop_recording();
+
+    let reads: Vec<u16> = bus
+        .accesses
+        .iter()
+        .filter(|access| !access.write)
+        .map(|access| access.addr)
+        .collect();
+    assert!(reads.contains(&0x0400), "нет dummy read: {reads:?}");
+    assert_eq!(reads.last(), Some(&0x0500));
+}
+
+#[test]
+fn dummy_read_on_zero_page_indexed_is_visible_on_bus() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0010] = 0x77;
+    // LDX #$90 ; LDA $80,X → $10, dummy read из $80
+    bus.load(0x0200, &[0xA2, 0x90, 0xB5, 0x80]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+
+    bus.start_recording();
+    run_one(&mut cpu, &mut bus);
+    bus.stop_recording();
+
+    let reads: Vec<u16> = bus
+        .accesses
+        .iter()
+        .filter(|access| !access.write)
+        .map(|access| access.addr)
+        .collect();
+    assert!(reads.contains(&0x0080), "нет dummy read: {reads:?}");
+    assert_eq!(reads.last(), Some(&0x0010));
+}
+
+#[test]
+fn indirect_y_store_dummy_read_precedes_write() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0020] = 0xFF;
+    bus.ram[0x0021] = 0x04;
+    // LDY #$01 ; LDA #$77 ; STA ($20),Y → dummy read $0400, запись $0500
+    bus.load(0x0200, &[0xA0, 0x01, 0xA9, 0x77, 0x91, 0x20]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+
+    bus.start_recording();
+    run_one(&mut cpu, &mut bus);
+    bus.stop_recording();
+
+    let read_pos = bus
+        .accesses
+        .iter()
+        .position(|access| !access.write && access.addr == 0x0400)
+        .expect("нет dummy read из $0400");
+    let write_pos = bus
+        .accesses
+        .iter()
+        .position(|access| access.write && access.addr == 0x0500)
+        .expect("нет записи в $0500");
+    assert!(read_pos < write_pos, "dummy read должен идти до записи");
+}

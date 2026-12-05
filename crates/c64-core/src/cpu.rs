@@ -1615,18 +1615,30 @@ impl Cpu6510 {
                 hi += 1;
             }
             let carry_out = hi > 0x09;
+            // На NMOS N/V десятичного ADC берутся не из двоичного
+            // результата: N — из старшей полуцифры до adjust,
+            // V — из суммы до добавления $60. Так же считают VICE и MAME.
+            let negative = (hi & 0x08) != 0;
+            let adjusted_high = ((hi << 4) & 0xFF) as u8;
+            let decimal_overflow =
+                (!(self.a ^ value) & (self.a ^ adjusted_high) & 0x80) != 0;
             if carry_out {
                 hi += 0x06;
             }
             self.a = (((hi & 0x0F) as u8) << 4) | ((lo & 0x0F) as u8);
-            self.p &= !(FLAG_C | FLAG_V);
+            self.p &= !(FLAG_C | FLAG_V | FLAG_N | FLAG_Z);
             if carry_out {
                 self.p |= FLAG_C;
             }
-            if overflow {
+            if decimal_overflow {
                 self.p |= FLAG_V;
             }
-            self.set_nz(binary_result);
+            if binary_result == 0 {
+                self.p |= FLAG_Z;
+            }
+            if negative {
+                self.p |= FLAG_N;
+            }
         } else {
             self.a = binary_result;
             self.p &= !(FLAG_C | FLAG_V);
@@ -1789,5 +1801,101 @@ fn stack_addr(sp: u8) -> u16 {
 impl Default for Cpu6510 {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod decimal_reference_tests {
+    use super::*;
+
+    fn cpu_for_decimal(a: u8, carry: bool) -> Cpu6510 {
+        let mut cpu = Cpu6510::new();
+        cpu.a = a;
+        cpu.p = FLAG_D | FLAG_U;
+        if carry {
+            cpu.p |= FLAG_C;
+        }
+        cpu
+    }
+
+    /// Эталон VICE/MAME: результат, N, Z, V, C десятичного ADC.
+    fn reference_adc(a: u8, b: u8, carry: bool) -> (u8, bool, bool, bool, bool) {
+        let c = carry as u16;
+        let mut tmp = (a as u16 & 0x0F) + (b as u16 & 0x0F) + c;
+        if tmp > 0x09 {
+            tmp += 0x06;
+        }
+        if tmp <= 0x0F {
+            tmp = (tmp & 0x0F) + (a as u16 & 0xF0) + (b as u16 & 0xF0);
+        } else {
+            tmp = (tmp & 0x0F) + (a as u16 & 0xF0) + (b as u16 & 0xF0) + 0x10;
+        }
+        let zero = ((a as u16 + b as u16 + c) & 0xFF) == 0;
+        let negative = (tmp & 0x80) != 0;
+        let overflow = ((a ^ tmp as u8) & 0x80) != 0 && ((a ^ b) & 0x80) == 0;
+        if (tmp & 0x1F0) > 0x90 {
+            tmp += 0x60;
+        }
+        let carry_out = (tmp & 0xFF0) > 0xF0;
+        (tmp as u8, negative, zero, overflow, carry_out)
+    }
+
+    /// Эталон VICE/MAME: результат, N, Z, V, C десятичного SBC.
+    fn reference_sbc(a: u8, b: u8, carry: bool) -> (u8, bool, bool, bool, bool) {
+        let borrow = if carry { 0i16 } else { 1i16 };
+        let diff = a as i16 - b as i16 - borrow;
+        let mut tmp_a = (a & 0x0F) as i16 - (b & 0x0F) as i16 - borrow;
+        if tmp_a & 0x10 != 0 {
+            tmp_a = ((tmp_a - 6) & 0x0F)
+                | ((a & 0xF0) as i16 - (b & 0xF0) as i16 - 0x10);
+        } else {
+            tmp_a = (tmp_a & 0x0F) | ((a & 0xF0) as i16 - (b & 0xF0) as i16);
+        }
+        if tmp_a & 0x100 != 0 {
+            tmp_a -= 0x60;
+        }
+        let result = tmp_a as u8;
+        let binary = diff as u8;
+        let negative = binary & 0x80 != 0;
+        let zero = binary == 0;
+        let overflow = ((a ^ b) & (a ^ binary) & 0x80) != 0;
+        let carry_out = diff >= 0;
+        (result, negative, zero, overflow, carry_out)
+    }
+
+    #[test]
+    fn decimal_adc_matches_nmos_reference() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for carry in [false, true] {
+                    let mut cpu = cpu_for_decimal(a, carry);
+                    cpu.adc(b);
+                    let (result, n, z, v, c) = reference_adc(a, b, carry);
+                    assert_eq!(
+                        (cpu.a, cpu.p & FLAG_N != 0, cpu.p & FLAG_Z != 0, cpu.p & FLAG_V != 0, cpu.p & FLAG_C != 0),
+                        (result, n, z, v, c),
+                        "ADC {a:02X} + {b:02X} + {carry}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_sbc_matches_nmos_reference() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for carry in [false, true] {
+                    let mut cpu = cpu_for_decimal(a, carry);
+                    cpu.sbc(b);
+                    let (result, n, z, v, c) = reference_sbc(a, b, carry);
+                    assert_eq!(
+                        (cpu.a, cpu.p & FLAG_N != 0, cpu.p & FLAG_Z != 0, cpu.p & FLAG_V != 0, cpu.p & FLAG_C != 0),
+                        (result, n, z, v, c),
+                        "SBC {a:02X} - {b:02X} - {carry}"
+                    );
+                }
+            }
+        }
     }
 }
