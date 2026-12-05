@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/c64-core", "crates/c64-app"]
+resolver = "2"

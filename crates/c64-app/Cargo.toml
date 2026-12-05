@@ -1,0 +1,11 @@
+[package]
+name = "c64-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Оконное приложение эмулятора Commodore 64"
+
+[dependencies]
+c64-core = { path = "../c64-core" }
+softbuffer = "0.4.8"
+winit = "0.30.13"
