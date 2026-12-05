@@ -872,3 +872,322 @@ fn nmi_pending_survives_rdy_stall() {
     }
     assert_eq!(cpu.pc(), 0x0500);
 }
+
+#[test]
+fn lax_loads_a_and_x() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x5A;
+    bus.load(0x0200, &[0xAF, 0x00, 0x03]); // LAX $0300
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    assert_eq!((cpu.a(), cpu.x()), (0x5A, 0x5A));
+    assert_eq!(cpu.p() & (FLAG_N | FLAG_Z), 0);
+}
+
+#[test]
+fn sax_stores_a_and_x() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$F0 ; LDX #$0F ; SAX $0300
+    bus.load(0x0200, &[0xA9, 0xF0, 0xA2, 0x0F, 0x8F, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0300], 0x00);
+}
+
+#[test]
+fn dcp_decrements_then_compares() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x42;
+    // LDA #$41 ; DCP $0300
+    bus.load(0x0200, &[0xA9, 0x41, 0xCF, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(bus.ram[0x0300], 0x41);
+    assert_ne!(cpu.p() & FLAG_Z, 0);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn slo_shifts_then_oras() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x80;
+    // LDA #$01 ; SLO $0300
+    bus.load(0x0200, &[0xA9, 0x01, 0x0F, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(bus.ram[0x0300], 0x00);
+    assert_eq!(cpu.a(), 0x01);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn isc_increments_then_subtracts() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x10;
+    // SEC ; LDA #$20 ; ISC $0300
+    bus.load(0x0200, &[0x38, 0xA9, 0x20, 0xEF, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0300], 0x11);
+    assert_eq!(cpu.a(), 0x0F);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn rla_rotates_then_ands() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x80;
+    // SEC ; LDA #$FF ; RLA $0300
+    bus.load(0x0200, &[0x38, 0xA9, 0xFF, 0x2F, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0300], 0x01);
+    assert_eq!(cpu.a(), 0x01);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn sre_shifts_then_eors() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x02;
+    // LDA #$FF ; SRE $0300
+    bus.load(0x0200, &[0xA9, 0xFF, 0x4F, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(bus.ram[0x0300], 0x01);
+    assert_eq!(cpu.a(), 0xFE);
+    assert_eq!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn rra_rotates_then_adds() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x02;
+    // SEC ; LDA #$00 ; RRA $0300
+    bus.load(0x0200, &[0x38, 0xA9, 0x00, 0x6F, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(bus.ram[0x0300], 0x81);
+    assert_eq!(cpu.a(), 0x81);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn anc_ands_and_copies_negative_to_carry() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$80 ; ANC #$80
+    bus.load(0x0200, &[0xA9, 0x80, 0x0B, 0x80]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.a(), 0x80);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn alr_ands_then_lsr() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$FF ; ALR #$0F
+    bus.load(0x0200, &[0xA9, 0xFF, 0x4B, 0x0F]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.a(), 0x07);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+}
+
+#[test]
+fn arr_ands_then_ror_with_special_flags() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // SEC ; LDA #$FF ; ARR #$FF
+    bus.load(0x0200, &[0x38, 0xA9, 0xFF, 0x6B, 0xFF]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0xFF);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_eq!(cpu.p() & FLAG_V, 0);
+    assert_ne!(cpu.p() & FLAG_N, 0);
+}
+
+#[test]
+fn sbx_subtracts_into_x() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$FF ; LDX #$0F ; SBX #$01
+    bus.load(0x0200, &[0xA9, 0xFF, 0xA2, 0x0F, 0xCB, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.x(), 0x0E);
+    assert_ne!(cpu.p() & FLAG_C, 0);
+    assert_eq!(cpu.p() & FLAG_Z, 0);
+}
+
+#[test]
+fn las_loads_a_and_x_from_sp_and_memory() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.ram[0x0300] = 0x3C;
+    // LDX #$F0 ; TXS ; LDY #$00 ; LAS $0300,Y
+    bus.load(0x0200, &[0xA2, 0xF0, 0x9A, 0xA0, 0x00, 0xBB, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    for _ in 0..4 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!((cpu.a(), cpu.x()), (0x30, 0x30));
+}
+
+#[test]
+fn xaa_is_deterministic() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDX #$0F ; XAA #$AA
+    bus.load(0x0200, &[0xA2, 0x0F, 0x8B, 0xAA]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus);
+    run_one(&mut cpu, &mut bus);
+    assert_eq!(cpu.a(), 0x0A);
+}
+
+#[test]
+fn ahx_shx_shy_tas_store_deterministic_values() {
+    // AHX $0300,Y: A=$F5, X=$0F, Y=1 → $05 & ($03+1) = $04
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0xA2, 0x0F, 0xA0, 0x01, 0xA9, 0xF5, 0x9F, 0x00, 0x03]);
+        bus.start(&mut cpu, 0x0200);
+        for _ in 0..4 {
+            run_one(&mut cpu, &mut bus);
+        }
+        assert_eq!(bus.ram[0x0301], 0x04);
+    }
+
+    // SHX $0300,Y: X=$0F, Y=1 → $0F & ($03+1) = $04
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0xA2, 0x0F, 0xA0, 0x01, 0x9E, 0x00, 0x03]);
+        bus.start(&mut cpu, 0x0200);
+        for _ in 0..3 {
+            run_one(&mut cpu, &mut bus);
+        }
+        assert_eq!(bus.ram[0x0301], 0x04);
+    }
+
+    // SHY $0300,X: Y=1, X=1 → $01 & ($03+1) = $00
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0xA0, 0x01, 0xA2, 0x01, 0x9C, 0x00, 0x03]);
+        bus.start(&mut cpu, 0x0200);
+        for _ in 0..3 {
+            run_one(&mut cpu, &mut bus);
+        }
+        assert_eq!(bus.ram[0x0301], 0x00);
+    }
+
+    // TAS $0300,Y: A=$F5, X=$0F → SP=$05, $05 & ($03+1) = $04
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0xA2, 0x0F, 0xA9, 0xF5, 0xA0, 0x01, 0x9B, 0x00, 0x03]);
+        bus.start(&mut cpu, 0x0200);
+        for _ in 0..4 {
+            run_one(&mut cpu, &mut bus);
+        }
+        assert_eq!(cpu.sp(), 0x05);
+        assert_eq!(bus.ram[0x0301], 0x04);
+    }
+}
+
+#[test]
+fn illegal_nops_have_correct_cycles() {
+    // 0x1A — implied, 2 такта
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0x1A]);
+        bus.start(&mut cpu, 0x0200);
+        assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    }
+
+    // 0x80 — immediate, 2 такта
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0x80, 0x00]);
+        bus.start(&mut cpu, 0x0200);
+        assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    }
+
+    // 0x0C — absolute, 4 такта
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0x0C, 0x00, 0x03]);
+        bus.start(&mut cpu, 0x0200);
+        assert_eq!(run_one(&mut cpu, &mut bus), 4);
+    }
+
+    // 0x5C — absolute,X с переходом страницы, 5 тактов
+    {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[0xA2, 0x01, 0x5C, 0xFF, 0x04]);
+        bus.start(&mut cpu, 0x0200);
+        run_one(&mut cpu, &mut bus);
+        assert_eq!(run_one(&mut cpu, &mut bus), 5);
+    }
+}
+
+#[test]
+fn jam_opcode_halts_cpu() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0x02]);
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    assert!(cpu.is_jammed());
+    let pc = cpu.pc();
+    assert!(cpu.tick(&mut bus));
+    assert_eq!(cpu.pc(), pc);
+}
+
+#[test]
+fn all_256_opcodes_do_not_panic() {
+    for opcode in 0u8..=255 {
+        let mut bus = TestBus::new();
+        let mut cpu = Cpu6510::new();
+        bus.load(0x0200, &[opcode, 0x00, 0x00, 0x00, 0x00]);
+        bus.start(&mut cpu, 0x0200);
+        for _ in 0..50 {
+            cpu.tick(&mut bus);
+        }
+    }
+}

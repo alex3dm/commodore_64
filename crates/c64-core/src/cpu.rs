@@ -121,17 +121,50 @@ enum Op {
     Brk,
     Rti,
     Nop,
+    Slo,
+    Rla,
+    Sre,
+    Rra,
+    Sax,
+    Lax,
+    Dcp,
+    Isc,
+    Anc,
+    Alr,
+    Arr,
+    Sbx,
+    Las,
+    Xaa,
+    Ahx,
+    Shx,
+    Shy,
+    Tas,
+    Jam,
 }
 
 impl Op {
     fn is_store(self) -> bool {
-        matches!(self, Op::Sta | Op::Stx | Op::Sty)
+        matches!(
+            self,
+            Op::Sta | Op::Stx | Op::Sty | Op::Sax | Op::Ahx | Op::Shx | Op::Shy | Op::Tas
+        )
     }
 
     fn is_rmw(self) -> bool {
         matches!(
             self,
-            Op::Asl | Op::Lsr | Op::Rol | Op::Ror | Op::Inc | Op::Dec
+            Op::Asl
+                | Op::Lsr
+                | Op::Rol
+                | Op::Ror
+                | Op::Inc
+                | Op::Dec
+                | Op::Slo
+                | Op::Rla
+                | Op::Sre
+                | Op::Rra
+                | Op::Dcp
+                | Op::Isc
         )
     }
 }
@@ -328,8 +361,15 @@ impl Cpu6510 {
                     false
                 }
             }
-            Mode::IndirectX => self.phase <= 3 || !op.is_store(),
-            Mode::IndirectY => self.phase <= 3 || !op.is_store(),
+            Mode::IndirectX | Mode::IndirectY => {
+                if self.phase <= 3 {
+                    true
+                } else if self.phase == 4 {
+                    op.is_rmw() || !op.is_store()
+                } else {
+                    false
+                }
+            }
             Mode::Indirect => true,
             Mode::Relative => self.phase == 0,
             Mode::StackPush => self.phase == 0,
@@ -557,6 +597,122 @@ impl Cpu6510 {
             0xF8 => (Sed, Implied),
             0xB8 => (Clv, Implied),
 
+            0x03 => (Slo, IndirectX),
+            0x07 => (Slo, ZeroPage),
+            0x0F => (Slo, Absolute),
+            0x13 => (Slo, IndirectY),
+            0x17 => (Slo, ZeroPageX),
+            0x1B => (Slo, AbsoluteY),
+            0x1F => (Slo, AbsoluteX),
+
+            0x23 => (Rla, IndirectX),
+            0x27 => (Rla, ZeroPage),
+            0x2F => (Rla, Absolute),
+            0x33 => (Rla, IndirectY),
+            0x37 => (Rla, ZeroPageX),
+            0x3B => (Rla, AbsoluteY),
+            0x3F => (Rla, AbsoluteX),
+
+            0x43 => (Sre, IndirectX),
+            0x47 => (Sre, ZeroPage),
+            0x4F => (Sre, Absolute),
+            0x53 => (Sre, IndirectY),
+            0x57 => (Sre, ZeroPageX),
+            0x5B => (Sre, AbsoluteY),
+            0x5F => (Sre, AbsoluteX),
+
+            0x63 => (Rra, IndirectX),
+            0x67 => (Rra, ZeroPage),
+            0x6F => (Rra, Absolute),
+            0x73 => (Rra, IndirectY),
+            0x77 => (Rra, ZeroPageX),
+            0x7B => (Rra, AbsoluteY),
+            0x7F => (Rra, AbsoluteX),
+
+            0x83 => (Sax, IndirectX),
+            0x87 => (Sax, ZeroPage),
+            0x8F => (Sax, Absolute),
+            0x97 => (Sax, ZeroPageY),
+
+            0xA3 => (Lax, IndirectX),
+            0xA7 => (Lax, ZeroPage),
+            0xAB => (Lax, Immediate),
+            0xAF => (Lax, Absolute),
+            0xB3 => (Lax, IndirectY),
+            0xB7 => (Lax, ZeroPageY),
+            0xBF => (Lax, AbsoluteY),
+
+            0xC3 => (Dcp, IndirectX),
+            0xC7 => (Dcp, ZeroPage),
+            0xCF => (Dcp, Absolute),
+            0xD3 => (Dcp, IndirectY),
+            0xD7 => (Dcp, ZeroPageX),
+            0xDB => (Dcp, AbsoluteY),
+            0xDF => (Dcp, AbsoluteX),
+
+            0xE3 => (Isc, IndirectX),
+            0xE7 => (Isc, ZeroPage),
+            0xEF => (Isc, Absolute),
+            0xF3 => (Isc, IndirectY),
+            0xF7 => (Isc, ZeroPageX),
+            0xFB => (Isc, AbsoluteY),
+            0xFF => (Isc, AbsoluteX),
+
+            0x0B => (Anc, Immediate),
+            0x2B => (Anc, Immediate),
+            0x4B => (Alr, Immediate),
+            0x6B => (Arr, Immediate),
+            0xCB => (Sbx, Immediate),
+            0xBB => (Las, AbsoluteY),
+            0x8B => (Xaa, Immediate),
+            0x93 => (Ahx, IndirectY),
+            0x9F => (Ahx, AbsoluteY),
+            0x9E => (Shx, AbsoluteY),
+            0x9C => (Shy, AbsoluteX),
+            0x9B => (Tas, AbsoluteY),
+            0xEB => (Sbc, Immediate),
+
+            0x02 => (Jam, Implied),
+            0x12 => (Jam, Implied),
+            0x22 => (Jam, Implied),
+            0x32 => (Jam, Implied),
+            0x42 => (Jam, Implied),
+            0x52 => (Jam, Implied),
+            0x62 => (Jam, Implied),
+            0x72 => (Jam, Implied),
+            0x92 => (Jam, Implied),
+            0xB2 => (Jam, Implied),
+            0xD2 => (Jam, Implied),
+            0xF2 => (Jam, Implied),
+
+            0x1A => (Nop, Implied),
+            0x3A => (Nop, Implied),
+            0x5A => (Nop, Implied),
+            0x7A => (Nop, Implied),
+            0xDA => (Nop, Implied),
+            0xFA => (Nop, Implied),
+            0x80 => (Nop, Immediate),
+            0x82 => (Nop, Immediate),
+            0x89 => (Nop, Immediate),
+            0xC2 => (Nop, Immediate),
+            0xE2 => (Nop, Immediate),
+            0x04 => (Nop, ZeroPage),
+            0x44 => (Nop, ZeroPage),
+            0x64 => (Nop, ZeroPage),
+            0x14 => (Nop, ZeroPageX),
+            0x34 => (Nop, ZeroPageX),
+            0x54 => (Nop, ZeroPageX),
+            0x74 => (Nop, ZeroPageX),
+            0xD4 => (Nop, ZeroPageX),
+            0xF4 => (Nop, ZeroPageX),
+            0x0C => (Nop, Absolute),
+            0x1C => (Nop, AbsoluteX),
+            0x3C => (Nop, AbsoluteX),
+            0x5C => (Nop, AbsoluteX),
+            0x7C => (Nop, AbsoluteX),
+            0xDC => (Nop, AbsoluteX),
+            0xFC => (Nop, AbsoluteX),
+
             0xAA => (Tax, Implied),
             0x8A => (Txa, Implied),
             0xA8 => (Tay, Implied),
@@ -591,8 +747,6 @@ impl Cpu6510 {
             0x40 => (Rti, ReturnInterrupt),
 
             0xEA => (Nop, Implied),
-
-            _ => unimplemented!("опкод {opcode:02X} ещё не реализован"),
         }
     }
 
@@ -746,8 +900,24 @@ impl Cpu6510 {
                     self.phase = 4;
                     false
                 }
+                4 => {
+                    if op.is_rmw() {
+                        self.temp = self.read(bus, self.addr);
+                        self.phase = 5;
+                        false
+                    } else {
+                        self.access(bus, op);
+                        true
+                    }
+                }
+                5 => {
+                    self.write(bus, self.addr, self.temp);
+                    self.phase = 6;
+                    false
+                }
                 _ => {
-                    self.access(bus, op);
+                    let new_value = self.rmw_new(op, self.temp);
+                    self.write(bus, self.addr, new_value);
                     true
                 }
             },
@@ -774,7 +944,7 @@ impl Cpu6510 {
                     let effective = self.addr.wrapping_add(index);
                     let dummy = (self.addr & 0xFF00) | (effective & 0xFF);
                     let cross = (self.addr & 0x00FF) + index > 0xFF;
-                    if op.is_store() {
+                    if op.is_rmw() || op.is_store() {
                         let _ = self.read(bus, dummy);
                         self.addr = effective;
                         self.phase = 4;
@@ -791,14 +961,29 @@ impl Cpu6510 {
                         }
                     }
                 }
-                _ => {
-                    if op.is_store() {
-                        let value = self.store_value(op);
+                4 => {
+                    if op.is_rmw() {
+                        self.temp = self.read(bus, self.addr);
+                        self.phase = 5;
+                        false
+                    } else if op.is_store() {
+                        let value = self.store_value_at(self.addr, op);
                         self.write(bus, self.addr, value);
+                        true
                     } else {
                         let value = self.read(bus, self.addr);
                         self.apply_read(op, value);
+                        true
                     }
+                }
+                5 => {
+                    self.write(bus, self.addr, self.temp);
+                    self.phase = 6;
+                    false
+                }
+                _ => {
+                    let new_value = self.rmw_new(op, self.temp);
+                    self.write(bus, self.addr, new_value);
                     true
                 }
             },
@@ -1167,7 +1352,7 @@ impl Cpu6510 {
                     self.phase = 4;
                     false
                 } else if op.is_store() {
-                    let value = self.store_value(op);
+                    let value = self.store_value_at(self.addr, op);
                     self.write(bus, self.addr, value);
                     true
                 } else {
@@ -1191,7 +1376,7 @@ impl Cpu6510 {
 
     fn access(&mut self, bus: &mut impl Bus, op: Op) {
         if op.is_store() {
-            let value = self.store_value(op);
+            let value = self.store_value_at(self.addr, op);
             self.write(bus, self.addr, value);
         } else {
             let value = self.read(bus, self.addr);
@@ -1248,6 +1433,7 @@ impl Cpu6510 {
             Op::Cld => self.p &= !FLAG_D,
             Op::Sed => self.p |= FLAG_D,
             Op::Clv => self.p &= !FLAG_V,
+            Op::Jam => self.jammed = true,
             _ => unreachable!("Implied не поддерживает {op:?}"),
         }
     }
@@ -1266,6 +1452,7 @@ impl Cpu6510 {
                 self.y = value;
                 self.set_nz(value);
             }
+            Op::Nop => {}
             Op::Adc => self.adc(value),
             Op::Sbc => self.sbc(value),
             Op::And => {
@@ -1295,15 +1482,78 @@ impl Cpu6510 {
                     self.p |= FLAG_V;
                 }
             }
+            Op::Lax => {
+                self.a = value;
+                self.x = value;
+                self.set_nz(value);
+            }
+            Op::Anc => {
+                self.a &= value;
+                self.set_nz(self.a);
+                self.set_carry(self.a & 0x80 != 0);
+            }
+            Op::Alr => {
+                self.a &= value;
+                let carry = self.a & 1 != 0;
+                self.a >>= 1;
+                self.set_carry(carry);
+                self.set_nz(self.a);
+            }
+            Op::Arr => {
+                self.a &= value;
+                let carry_in = (self.p & FLAG_C != 0) as u8;
+                self.a = (self.a >> 1) | (carry_in << 7);
+                let carry = self.a & 0x40 != 0;
+                self.set_carry(carry);
+                let overflow = (self.a & 0x40 != 0) ^ (self.a & 0x20 != 0);
+                if overflow {
+                    self.p |= FLAG_V;
+                } else {
+                    self.p &= !FLAG_V;
+                }
+                self.set_nz(self.a);
+            }
+            Op::Sbx => {
+                let base = self.a & self.x;
+                let result = base.wrapping_sub(value);
+                self.x = result;
+                self.p &= !(FLAG_C | FLAG_N | FLAG_Z);
+                if base >= value {
+                    self.p |= FLAG_C;
+                }
+                self.set_nz(result);
+            }
+            Op::Xaa => {
+                // Нестабильный на реальном железе; детерминированная модель.
+                self.a = self.x & value;
+                self.set_nz(self.a);
+            }
+            Op::Las => {
+                let result = self.sp & value;
+                self.a = result;
+                self.x = result;
+                self.set_nz(result);
+            }
             _ => unreachable!("чтение не поддерживает {op:?}"),
         }
     }
 
-    fn store_value(&self, op: Op) -> u8 {
+    fn store_value_at(&mut self, addr: u16, op: Op) -> u8 {
+        let high = ((addr >> 8) as u8).wrapping_add(1);
         match op {
             Op::Sta => self.a,
             Op::Stx => self.x,
             Op::Sty => self.y,
+            Op::Sax => self.a & self.x,
+            // AHX/SHX/SHY/TAS нестабильны на реальном железе; здесь
+            // детерминированная модель, совместимая с VICE.
+            Op::Ahx => (self.a & self.x) & high,
+            Op::Shx => self.x & high,
+            Op::Shy => self.y & high,
+            Op::Tas => {
+                self.sp = self.a & self.x;
+                self.sp & high
+            }
             _ => unreachable!("запись не поддерживает {op:?}"),
         }
     }
@@ -1435,31 +1685,52 @@ impl Cpu6510 {
 
     fn rmw_new(&mut self, op: Op, value: u8) -> u8 {
         let result = match op {
-            Op::Asl => {
+            Op::Asl | Op::Slo => {
                 self.set_carry(value & 0x80 != 0);
                 value << 1
             }
-            Op::Lsr => {
+            Op::Lsr | Op::Sre => {
                 self.set_carry(value & 1 != 0);
                 value >> 1
             }
-            Op::Rol => {
+            Op::Rol | Op::Rla => {
                 let carry_out = value & 0x80 != 0;
                 let carry_in = (self.p & FLAG_C != 0) as u8;
                 self.set_carry(carry_out);
                 (value << 1) | carry_in
             }
-            Op::Ror => {
+            Op::Ror | Op::Rra => {
                 let carry_out = value & 1 != 0;
                 let carry_in = (self.p & FLAG_C != 0) as u8;
                 self.set_carry(carry_out);
                 (value >> 1) | (carry_in << 7)
             }
-            Op::Inc => value.wrapping_add(1),
-            Op::Dec => value.wrapping_sub(1),
+            Op::Inc | Op::Isc => value.wrapping_add(1),
+            Op::Dec | Op::Dcp => value.wrapping_sub(1),
             _ => unreachable!("RMW не поддерживает {op:?}"),
         };
-        self.set_nz(result);
+
+        // Для недокументированных RMW вторая операция использует уже
+        // изменённое значение памяти.
+        match op {
+            Op::Slo => {
+                self.a |= result;
+                self.set_nz(self.a);
+            }
+            Op::Rla => {
+                self.a &= result;
+                self.set_nz(self.a);
+            }
+            Op::Sre => {
+                self.a ^= result;
+                self.set_nz(self.a);
+            }
+            Op::Rra => self.adc(result),
+            Op::Dcp => self.compare(self.a, result),
+            Op::Isc => self.sbc(result),
+            _ => self.set_nz(result),
+        }
+
         result
     }
 
