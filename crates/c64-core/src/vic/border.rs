@@ -50,3 +50,68 @@ pub(super) fn window(vic: &Vic) -> Option<Window> {
         xscroll: (vic.regs[0x16] & 0x07) as u16,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vic::render::render_line;
+
+    fn framebuffer(
+        vic: &mut Vic,
+        y: u16,
+        ram: &[u8; 65536],
+        color_ram: &[u8; 1024],
+        chargen: &[u8; 4096],
+    ) {
+        vic.raster = y;
+        let bus = super::super::VicBus {
+            ram,
+            color_ram,
+            chargen,
+            bank_base: 0,
+        };
+        render_line(vic, y, &bus);
+    }
+
+    fn base_vic() -> Vic {
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x03);
+        vic.write_register(0xD021, 0x06);
+        vic
+    }
+
+    #[test]
+    fn border_color_and_geometry() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        let mut vic = base_vic();
+        framebuffer(&mut vic, 35, &ram, &color_ram, &chargen);
+
+        assert_eq!(vic.framebuffer().get(0, 35), PALETTE[3], "бордюр");
+        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[6], "экран");
+    }
+
+    #[test]
+    fn rsel_and_csel_change_window() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+
+        let mut vic = base_vic();
+        vic.write_register(0xD016, 0x00); // CSEL=0 → 38 колонок
+        framebuffer(&mut vic, 35, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(35, 35), PALETTE[3]);
+        assert_eq!(vic.framebuffer().get(40, 35), PALETTE[6]);
+
+        let mut vic = base_vic();
+        vic.write_register(0xD011, 0x13); // RSEL=0, DEN=1
+        framebuffer(&mut vic, 35, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(0, 35), PALETTE[3]);
+        framebuffer(&mut vic, 39, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(32, 39), PALETTE[6]);
+    }
+}
