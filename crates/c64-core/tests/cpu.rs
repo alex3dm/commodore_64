@@ -731,3 +731,144 @@ fn flag_instructions_toggle_bits() {
     run_one(&mut cpu, &mut bus);
     assert_eq!(cpu.p() & FLAG_V, 0);
 }
+
+#[test]
+fn brk_pushes_return_address_and_status_then_rti_returns() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // $0200 BRK; $0201 NOP
+    bus.load(0x0200, &[0x00, 0xEA]);
+    bus.ram[0xFFFE] = 0x00;
+    bus.ram[0xFFFF] = 0x04;
+    bus.load(0x0400, &[0x40]); // RTI
+    bus.start(&mut cpu, 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 7);
+    assert_eq!(cpu.pc(), 0x0400);
+    assert_eq!(bus.ram[0x01FD], 0x02); // PCH
+    assert_eq!(bus.ram[0x01FC], 0x02); // PCL (PC+2)
+    assert_ne!(bus.ram[0x01FB] & FLAG_B, 0);
+    assert_eq!(cpu.sp(), 0xFA);
+    assert_eq!(run_one(&mut cpu, &mut bus), 6); // RTI
+    assert_eq!(cpu.pc(), 0x0202);
+    assert_eq!(cpu.sp(), 0xFD);
+}
+
+#[test]
+fn irq_ignored_while_i_set() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0xEA]); // NOP
+    bus.ram[0xFFFE] = 0x00;
+    bus.ram[0xFFFF] = 0x04;
+    bus.start(&mut cpu, 0x0200);
+    cpu.set_irq(true);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2);
+    assert_eq!(cpu.pc(), 0x0201);
+}
+
+#[test]
+fn irq_serviced_after_cli() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // $0200 CLI; $0201 NOP
+    bus.load(0x0200, &[0x58, 0xEA]);
+    bus.ram[0xFFFE] = 0x00;
+    bus.ram[0xFFFF] = 0x04;
+    bus.load(0x0400, &[0x40]); // RTI
+    bus.start(&mut cpu, 0x0200);
+    cpu.set_irq(true);
+
+    let mut ticks = 0;
+    while cpu.pc() != 0x0400 && ticks < 30 {
+        if cpu.tick(&mut bus) {
+            ticks += 1;
+        }
+    }
+    assert_eq!(cpu.pc(), 0x0400, "IRQ должен увести в обработчик");
+    assert_eq!(bus.ram[0x01FD], 0x02); // PCH адреса возврата $0201
+    assert_eq!(bus.ram[0x01FC], 0x01); // PCL
+}
+
+#[test]
+fn nmi_serviced_once() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0xEA]); // NOP
+    bus.ram[0xFFFA] = 0x00;
+    bus.ram[0xFFFB] = 0x05;
+    bus.load(0x0500, &[0x40]); // RTI
+    bus.start(&mut cpu, 0x0200);
+    cpu.pulse_nmi();
+
+    let mut ticks = 0;
+    while cpu.pc() != 0x0500 && ticks < 30 {
+        if cpu.tick(&mut bus) {
+            ticks += 1;
+        }
+    }
+    assert_eq!(cpu.pc(), 0x0500);
+    assert_eq!(bus.ram[0x01FD], 0x02);
+    assert_eq!(bus.ram[0x01FC], 0x00);
+
+    assert_eq!(run_one(&mut cpu, &mut bus), 6); // RTI
+    assert_eq!(cpu.pc(), 0x0200);
+    assert_eq!(run_one(&mut cpu, &mut bus), 2); // NOP
+    assert_eq!(cpu.pc(), 0x0201);
+    assert_eq!(cpu.sp(), 0xFD);
+}
+
+#[test]
+fn rdy_low_stalls_read_cycle_without_losing_state() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0xA9, 0x42]);
+    bus.start(&mut cpu, 0x0200);
+    assert!(cpu.tick(&mut bus)); // выборка опкода
+    cpu.set_rdy(true);
+    assert!(!cpu.tick(&mut bus)); // чтение остановлено
+    cpu.set_rdy(false);
+    assert!(cpu.tick(&mut bus));
+    assert_eq!(cpu.a(), 0x42);
+    assert_eq!(cpu.cycles(), 2);
+}
+
+#[test]
+fn rdy_does_not_stall_write_cycle() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0xA9, 0x99, 0x8D, 0x00, 0x03]);
+    bus.start(&mut cpu, 0x0200);
+    run_one(&mut cpu, &mut bus); // LDA
+
+    // STA $0300: выборка опкода, два чтения адреса, затем запись.
+    assert!(cpu.tick(&mut bus));
+    assert!(cpu.tick(&mut bus));
+    assert!(cpu.tick(&mut bus));
+    cpu.set_rdy(true);
+    assert!(cpu.tick(&mut bus)); // запись выполняется несмотря на RDY
+    assert_eq!(bus.ram[0x0300], 0x99);
+    cpu.set_rdy(false);
+}
+
+#[test]
+fn nmi_pending_survives_rdy_stall() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    bus.load(0x0200, &[0xEA]);
+    bus.ram[0xFFFA] = 0x00;
+    bus.ram[0xFFFB] = 0x05;
+    bus.load(0x0500, &[0x40]);
+    bus.start(&mut cpu, 0x0200);
+    cpu.pulse_nmi();
+    cpu.set_rdy(true);
+    assert!(!cpu.tick(&mut bus));
+    cpu.set_rdy(false);
+
+    let mut ticks = 0;
+    while cpu.pc() != 0x0500 && ticks < 30 {
+        if cpu.tick(&mut bus) {
+            ticks += 1;
+        }
+    }
+    assert_eq!(cpu.pc(), 0x0500);
+}

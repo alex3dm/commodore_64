@@ -53,6 +53,14 @@ enum Mode {
     StackPull,
     JumpSubroutine,
     ReturnSubroutine,
+    Break,
+    ReturnInterrupt,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum InterruptKind {
+    Irq,
+    Nmi,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,6 +118,8 @@ enum Op {
     Jmp,
     Jsr,
     Rts,
+    Brk,
+    Rti,
     Nop,
 }
 
@@ -147,12 +157,13 @@ pub struct Cpu6510 {
     cycles: u64,
     instructions: u64,
 
-    #[allow(dead_code)] // используется в Task 5 (прерывания)
     irq_line: bool,
-    #[allow(dead_code)] // используется в Task 5 (прерывания)
     nmi_pending: bool,
     rdy_low: bool,
     jammed: bool,
+
+    interrupt: Option<InterruptKind>,
+    int_phase: u8,
 
     opcode: u8,
     op: Option<Op>,
@@ -182,6 +193,8 @@ impl Cpu6510 {
             nmi_pending: false,
             rdy_low: false,
             jammed: false,
+            interrupt: None,
+            int_phase: 0,
             opcode: 0,
             op: None,
             mode: Mode::Implied,
@@ -214,6 +227,8 @@ impl Cpu6510 {
         self.nmi_pending = false;
         self.rdy_low = false;
         self.jammed = false;
+        self.interrupt = None;
+        self.int_phase = 0;
         self.op = None;
         self.phase = 0;
         self.addr = 0;
@@ -233,10 +248,34 @@ impl Cpu6510 {
             return true;
         }
 
+        // RDY останавливает только циклы чтения.
+        if self.rdy_low && self.next_cycle_is_read() {
+            return false;
+        }
+
+        if self.interrupt.is_some() {
+            self.step_interrupt(bus);
+            self.cycles += 1;
+            return true;
+        }
+
         if self.op.is_none() {
-            if self.rdy_low {
-                return false;
+            // Прерывания опрашиваются на границе инструкции; NMI важнее IRQ.
+            if self.nmi_pending {
+                self.nmi_pending = false;
+                self.interrupt = Some(InterruptKind::Nmi);
+                self.int_phase = 0;
+            } else if self.irq_line && self.p & FLAG_I == 0 {
+                self.interrupt = Some(InterruptKind::Irq);
+                self.int_phase = 0;
             }
+
+            if self.interrupt.is_some() {
+                self.step_interrupt(bus);
+                self.cycles += 1;
+                return true;
+            }
+
             let pc = self.pc;
             let opcode = self.read(bus, pc);
             self.pc = pc.wrapping_add(1);
@@ -255,6 +294,53 @@ impl Cpu6510 {
         self.step(bus);
         self.cycles += 1;
         true
+    }
+
+    /// Будет ли следующий такт читать шину. Нужно для RDY: запись и
+    /// внутренние такты не останавливаются.
+    fn next_cycle_is_read(&self) -> bool {
+        if self.interrupt.is_some() {
+            return matches!(self.int_phase, 5 | 6);
+        }
+        let Some(op) = self.op else {
+            return true; // выборка опкода
+        };
+        match self.mode {
+            Mode::Implied | Mode::Accumulator => false,
+            Mode::Immediate => true,
+            Mode::ZeroPage => self.phase == 0 || (self.phase == 1 && !op.is_store()),
+            Mode::ZeroPageX | Mode::ZeroPageY => {
+                self.phase <= 1 || (self.phase == 2 && !op.is_store())
+            }
+            Mode::Absolute => {
+                if op == Op::Jmp {
+                    self.phase <= 1
+                } else {
+                    self.phase <= 1 || (self.phase == 2 && !op.is_store())
+                }
+            }
+            Mode::AbsoluteX | Mode::AbsoluteY => {
+                if self.phase <= 2 {
+                    true
+                } else if self.phase == 3 {
+                    op.is_rmw() || !op.is_store()
+                } else {
+                    false
+                }
+            }
+            Mode::IndirectX => self.phase <= 3 || !op.is_store(),
+            Mode::IndirectY => self.phase <= 3 || !op.is_store(),
+            Mode::Indirect => true,
+            Mode::Relative => self.phase == 0,
+            Mode::StackPush => self.phase == 0,
+            Mode::StackPull => true,
+            Mode::JumpSubroutine => self.phase == 0 || self.phase == 4,
+            Mode::ReturnSubroutine => {
+                self.phase == 0 || self.phase == 2 || self.phase == 3
+            }
+            Mode::Break => self.phase == 0 || self.phase >= 4,
+            Mode::ReturnInterrupt => self.phase < 4,
+        }
     }
 
     pub fn set_irq(&mut self, level: bool) {
@@ -501,6 +587,8 @@ impl Cpu6510 {
             0x6C => (Jmp, Indirect),
             0x20 => (Jsr, JumpSubroutine),
             0x60 => (Rts, ReturnSubroutine),
+            0x00 => (Brk, Break),
+            0x40 => (Rti, ReturnInterrupt),
 
             0xEA => (Nop, Implied),
 
@@ -865,11 +953,115 @@ impl Cpu6510 {
                     true
                 }
             },
+            Break => match self.phase {
+                0 => {
+                    let _ = self.read(bus, self.pc);
+                    self.pc = self.pc.wrapping_add(1);
+                    self.phase = 1;
+                    false
+                }
+                1 => {
+                    self.push(bus, (self.pc >> 8) as u8);
+                    self.phase = 2;
+                    false
+                }
+                2 => {
+                    self.push(bus, self.pc as u8);
+                    self.phase = 3;
+                    false
+                }
+                3 => {
+                    self.push(bus, self.p | FLAG_B | FLAG_U);
+                    self.p |= FLAG_I;
+                    self.phase = 4;
+                    false
+                }
+                4 => {
+                    self.addr = self.read(bus, 0xFFFE) as u16;
+                    self.phase = 5;
+                    false
+                }
+                _ => {
+                    let hi = self.read(bus, 0xFFFF) as u16;
+                    self.pc = (hi << 8) | (self.addr & 0xFF);
+                    true
+                }
+            },
+            ReturnInterrupt => match self.phase {
+                0 => {
+                    let _ = self.read(bus, self.pc);
+                    self.phase = 1;
+                    false
+                }
+                1 => {
+                    self.sp = self.sp.wrapping_add(1);
+                    let status = self.read(bus, stack_addr(self.sp));
+                    self.p = (status & !(FLAG_B | FLAG_U)) | FLAG_U;
+                    self.phase = 2;
+                    false
+                }
+                2 => {
+                    self.sp = self.sp.wrapping_add(1);
+                    self.addr = self.read(bus, stack_addr(self.sp)) as u16;
+                    self.phase = 3;
+                    false
+                }
+                3 => {
+                    self.sp = self.sp.wrapping_add(1);
+                    let hi = self.read(bus, stack_addr(self.sp)) as u16;
+                    self.addr |= hi << 8;
+                    self.phase = 4;
+                    false
+                }
+                _ => {
+                    self.pc = self.addr;
+                    true
+                }
+            },
         };
 
         if finished {
             self.op = None;
             self.instructions += 1;
+        }
+    }
+
+    fn step_interrupt(&mut self, bus: &mut impl Bus) {
+        let kind = self
+            .interrupt
+            .expect("такт прерывания без активного прерывания");
+        let vector = match kind {
+            InterruptKind::Irq => 0xFFFE,
+            InterruptKind::Nmi => 0xFFFA,
+        };
+
+        match self.int_phase {
+            0 => self.int_phase = 1,
+            1 => self.int_phase = 2,
+            2 => {
+                self.push(bus, (self.pc >> 8) as u8);
+                self.int_phase = 3;
+            }
+            3 => {
+                self.push(bus, self.pc as u8);
+                self.int_phase = 4;
+            }
+            4 => {
+                // B сбрасывается, U ставится; I выставляется после записи P.
+                self.push(bus, (self.p & !FLAG_B) | FLAG_U);
+                self.p |= FLAG_I;
+                self.int_phase = 5;
+            }
+            5 => {
+                self.addr = self.read(bus, vector) as u16;
+                self.int_phase = 6;
+            }
+            _ => {
+                let hi = self.read(bus, vector + 1) as u16;
+                self.pc = (hi << 8) | (self.addr & 0xFF);
+                self.interrupt = None;
+                self.int_phase = 0;
+            }
         }
     }
 
