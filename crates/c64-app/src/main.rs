@@ -2,6 +2,7 @@
 
 mod cli;
 mod headless;
+mod input;
 mod window;
 
 use std::process::ExitCode;

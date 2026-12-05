@@ -10,9 +10,9 @@ use c64_core::system::System;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::cli::CliConfig;
@@ -31,6 +31,7 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
         surface: None,
         next_frame: Instant::now(),
         error: None,
+        shift: false,
     };
 
     event_loop.run_app(&mut app)?;
@@ -49,6 +50,7 @@ struct App {
     surface: Option<Surface<OwnedDisplayHandle, Rc<Window>>>,
     next_frame: Instant,
     error: Option<String>,
+    shift: bool,
 }
 
 impl App {
@@ -130,15 +132,23 @@ impl ApplicationHandler for App {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        logical_key: Key::Named(NamedKey::Escape),
-                        ..
-                    },
-                ..
-            } => event_loop.exit(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.shift = modifiers.state().contains(ModifiersState::SHIFT);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.logical_key == Key::Named(NamedKey::Escape) {
+                    if event.state == ElementState::Pressed {
+                        event_loop.exit();
+                    }
+                    return;
+                }
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let pressed = event.state == ElementState::Pressed;
+                    for &key in crate::input::keys_for(code, self.shift) {
+                        self.system.keyboard_mut().set_key(key, pressed);
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
         }
