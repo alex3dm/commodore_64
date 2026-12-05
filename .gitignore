@@ -1,0 +1,23 @@
+# Rust
+/target
+**/*.rs.bk
+
+# ROM-файлы и образы игр не входят в репозиторий
+/roms/*
+!/roms/README.md
+/games/*
+!/games/README.md
+*.rom
+*.d64
+*.g64
+*.crt
+*.prg
+*.tap
+*.t64
+!tests/data/**
+
+# macOS
+.DS_Store
+
+# Локальные настройки
+.env
