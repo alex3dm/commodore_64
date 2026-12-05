@@ -201,6 +201,10 @@ impl Cia {
         self.port_value(self.pra, self.ddra, self.input_a)
     }
 
+    pub fn port_a_output(&self) -> u8 {
+        (self.pra & self.ddra) | (!self.ddra)
+    }
+
     pub fn port_b(&self) -> u8 {
         self.port_value(self.prb, self.ddrb, self.input_b)
     }

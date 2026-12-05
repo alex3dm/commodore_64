@@ -9,6 +9,7 @@ pub mod bus;
 pub mod cia;
 pub mod cpu;
 pub mod framebuffer;
+pub mod keyboard;
 pub mod memory;
 pub mod roms;
 pub mod sid;

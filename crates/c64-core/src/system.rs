@@ -4,6 +4,7 @@ use crate::bus::CpuBus;
 use crate::cia::Cia;
 use crate::cpu::Cpu6510;
 use crate::framebuffer::Framebuffer;
+use crate::keyboard::Keyboard;
 use crate::roms::Roms;
 use crate::sid::Sid;
 use crate::vic::{Vic, VicBus};
@@ -20,6 +21,7 @@ pub struct System {
     sid: Sid,
     cia1: Cia,
     cia2: Cia,
+    keyboard: Keyboard,
     cycles: u64,
     prev_cia2_irq: bool,
 }
@@ -44,6 +46,7 @@ impl System {
             sid: Sid::new(),
             cia1: Cia::new(),
             cia2: Cia::new(),
+            keyboard: Keyboard::new(),
             cycles: 0,
             prev_cia2_irq: false,
         };
@@ -56,6 +59,7 @@ impl System {
         self.sid.reset();
         self.cia1.reset();
         self.cia2.reset();
+        self.keyboard.reset();
         self.cycles = 0;
         self.prev_cia2_irq = false;
 
@@ -76,6 +80,12 @@ impl System {
     pub fn tick(&mut self) {
         let irq = self.vic.irq() || self.cia1.irq();
         self.cpu.set_irq(irq);
+
+        let selected = !self.cia1.port_a_output() & 0xFF;
+        self.cia1.set_input_b(self.keyboard.rows(selected));
+        if self.keyboard.take_restore() {
+            self.cpu.pulse_nmi();
+        }
 
         let cia2_irq = self.cia2.irq();
         if cia2_irq && !self.prev_cia2_irq {
@@ -151,5 +161,17 @@ impl System {
 
     pub fn vic_mut(&mut self) -> &mut Vic {
         &mut self.vic
+    }
+
+    pub fn keyboard_mut(&mut self) -> &mut Keyboard {
+        &mut self.keyboard
+    }
+
+    pub fn cia1(&self) -> &Cia {
+        &self.cia1
+    }
+
+    pub fn cia1_mut(&mut self) -> &mut Cia {
+        &mut self.cia1
     }
 }
