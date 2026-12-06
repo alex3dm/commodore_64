@@ -3,6 +3,7 @@
 use super::{Vic, VicBus, PALETTE};
 use crate::framebuffer::FB_WIDTH;
 
+/// Рисует спрайты для raster-линии `y`; пиксели пишутся в строку `fb_y`.
 pub(super) fn render(
     vic: &mut Vic,
     y: u16,

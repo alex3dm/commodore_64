@@ -4,7 +4,7 @@ use super::{border, sprites, Vic, VicBus, PALETTE};
 use crate::framebuffer::FB_WIDTH;
 
 pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
-    let fb_y = y.saturating_sub(border::VISIBLE_TOP);
+    let fb_y = y.saturating_sub(border::RASTER_CROP_TOP);
     border::paint(vic, fb_y);
 
     let Some(window) = border::window(vic) else {
@@ -30,13 +30,7 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let bitmap_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
-    // Строка/линия считаются от первого badline (0x30 + YSCROLL),
-    // а не от координаты framebuffer: иначе верхние 16 строк кадра
-    // рисуют матрицу прошлого кадра и текст двоится.
-    let first_badline = 0x30 + window.yscroll;
-    let delta = y.saturating_sub(first_badline);
-    let line_in_char = delta % 8;
-    let row = (delta / 8) % window.rows;
+    let (row, line_in_char) = char_position(y, window.yscroll, window.rows);
     let mut foreground = [false; FB_WIDTH];
 
     // В M3a невалидные режимы ECM+BMM и ECM+MCM выводят чёрные пиксели.
@@ -85,14 +79,26 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     sprites::render(vic, y, fb_y, bus, &foreground);
 }
 
+/// Позиция знакоместа для raster-линии: (номер строки, линия в глифе).
+///
+/// Отсчёт идёт от первого badline (`0x30 + YSCROLL`), а не от координаты
+/// framebuffer: иначе верхние строки рисуют матрицу прошлого кадра и
+/// текст двоится. `saturating_sub` покрывает линии до первого badline.
+///
+/// Известные упрощения: при YSCROLL 4..7 линии до первого badline
+/// повторяют линию 0, а при RSEL=0 неполная нижняя строка заворачивается
+/// по модулю `rows`.
+fn char_position(raster: u16, yscroll: u16, rows: u16) -> (u16, u16) {
+    let delta = raster.saturating_sub(0x30 + yscroll);
+    ((delta / 8) % rows, delta % 8)
+}
+
 /// c-access на badline: заполняет видео-матрицу и color RAM на строку.
 pub(super) fn fill_matrix(vic: &mut Vic, bus: &VicBus) {
     let rsel = vic.regs[0x11] & 0x08 != 0;
     let rows = if rsel { 25 } else { 24 };
     let yscroll = (vic.regs[0x11] & 0x07) as u16;
-    let y = vic.raster;
-    let first_badline = 0x30 + yscroll;
-    let row = (y.saturating_sub(first_badline) / 8) % rows;
+    let (row, _) = char_position(vic.raster, yscroll, rows);
     let screen_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
@@ -348,6 +354,41 @@ mod tests {
         render(&mut vic, &mut bus);
 
         assert_eq!(vic.framebuffer().get(32, 35), PALETTE[1]);
+    }
+
+    #[test]
+    fn glyph_line_advances_with_raster() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        ram[0x0400] = 1;
+        color_ram[0] = 1;
+        chargen[8 + 7] = 0xFF; // заполнена только седьмая линия глифа
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B); // DEN + RSEL + yscroll=3
+        vic.write_register(0xD016, 0x08); // CSEL
+        vic.write_register(0xD018, 0x15); // chargen в банке 0
+        let mut bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
+        for col in 0..40 {
+            vic.video_matrix[col] = bus.ram[0x0400 + col];
+            vic.color_matrix[col] = bus.color_ram[col] & 0x0F;
+        }
+
+        render_line(&mut vic, 51, &bus); // первая badline: линия 0 глифа
+        assert_eq!(
+            vic.framebuffer().get(32, 35),
+            PALETTE[6],
+            "нулевая линия глифа пустая"
+        );
+
+        vic.raster = 58;
+        render_line(&mut vic, 58, &bus); // raster + 7: седьмая линия глифа
+        assert_eq!(
+            vic.framebuffer().get(32, 42),
+            PALETTE[1],
+            "седьмая линия глифа должна быть видна"
+        );
     }
 
     #[test]

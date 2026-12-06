@@ -3,9 +3,9 @@
 use super::{Vic, PALETTE};
 use crate::framebuffer::{FB_HEIGHT, FB_WIDTH};
 
-/// Верхняя видимая строка PAL-кадра в координатах framebuffer.
-/// VIC raster 51 (начало окна RSEL=1) соответствует y=35.
-pub(super) const VISIBLE_TOP: u16 = 16;
+/// Смещение видимой области: raster 16 соответствует y=0 framebuffer.
+/// Поэтому raster 51 (верх окна при RSEL=1) попадает в строку 35.
+pub(super) const RASTER_CROP_TOP: u16 = 16;
 
 pub(super) struct Window {
     pub(super) left: u16,
@@ -37,7 +37,7 @@ pub(super) fn window(vic: &Vic) -> Option<Window> {
     let width = if csel { 320 } else { 304 };
     let rows = if rsel { 25 } else { 24 };
     let cols = if csel { 40 } else { 38 };
-    let y = vic.raster.saturating_sub(VISIBLE_TOP);
+    let y = vic.raster.saturating_sub(RASTER_CROP_TOP);
 
     if y >= FB_HEIGHT as u16 || y < top || y >= top + height {
         return None;
@@ -65,7 +65,7 @@ mod tests {
         color_ram: &[u8; 1024],
         chargen: &[u8; 4096],
     ) {
-        let raster = y + VISIBLE_TOP;
+        let raster = y + RASTER_CROP_TOP;
         vic.raster = raster;
         let bus = super::super::VicBus {
             ram,
@@ -116,5 +116,29 @@ mod tests {
         assert_eq!(vic.framebuffer().get(0, 35), PALETTE[3]);
         framebuffer(&mut vic, 39, &ram, &color_ram, &chargen);
         assert_eq!(vic.framebuffer().get(32, 39), PALETTE[6]);
+    }
+
+    #[test]
+    fn window_bottom_edges_are_border() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+
+        let mut vic = base_vic(); // RSEL=1: окно 35..234
+        framebuffer(&mut vic, 234, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(32, 234), PALETTE[6], "низ окна");
+        framebuffer(&mut vic, 235, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(32, 235), PALETTE[3], "нижний бордюр");
+
+        let mut vic = base_vic();
+        vic.write_register(0xD011, 0x13); // RSEL=0: окно 39..230
+        framebuffer(&mut vic, 230, &ram, &color_ram, &chargen);
+        assert_eq!(vic.framebuffer().get(32, 230), PALETTE[6], "низ окна RSEL=0");
+        framebuffer(&mut vic, 231, &ram, &color_ram, &chargen);
+        assert_eq!(
+            vic.framebuffer().get(32, 231),
+            PALETTE[3],
+            "нижний бордюр RSEL=0"
+        );
     }
 }
