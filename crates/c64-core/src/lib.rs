@@ -10,6 +10,7 @@ pub mod cia;
 pub mod cpu;
 pub mod cart;
 pub mod d64;
+pub mod drive;
 pub mod gcr;
 pub mod framebuffer;
 pub mod joystick;

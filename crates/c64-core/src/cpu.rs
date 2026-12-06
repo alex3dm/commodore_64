@@ -441,6 +441,15 @@ impl Cpu6510 {
         self.int_phase = 0;
     }
 
+    /// Вход SO: устанавливает флаг переполнения (используется 1541).
+    pub fn set_overflow(&mut self, level: bool) {
+        if level {
+            self.p |= FLAG_V;
+        } else {
+            self.p &= !FLAG_V;
+        }
+    }
+
     pub fn p(&self) -> u8 {
         self.p
     }
