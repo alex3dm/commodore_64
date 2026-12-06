@@ -141,11 +141,21 @@ impl D64 {
         for track in 1..=35u8 {
             let entry = bam + 4 + (track as usize - 1) * 4;
             let sectors = Self::sectors_on_track(track);
-            let (free, bitmap) = if track == 18 {
-                (17, [0xFC, 0xFF, 0xFF])
-            } else {
-                (sectors as u8, [0xFF, 0xFF, 0xFF])
-            };
+            // Битовая карта занимает 3 байта (24 бита), но на дорожке
+            // бывает меньше 24 секторов. Несуществующие биты обязаны
+            // быть нулями: DOS сверяет число единичных битов со счётчиком
+            // свободных секторов и иначе выдаёт 71,DIR ERROR.
+            let mut bitmap = [0xFFu8; 3];
+            for (index, byte) in bitmap.iter_mut().enumerate() {
+                let bits = (sectors as isize - index as isize * 8).clamp(0, 8) as u8;
+                *byte = if bits == 8 { 0xFF } else { (1u16 << bits) as u8 - 1 };
+            }
+            let mut free = sectors as u8;
+            if track == 18 {
+                // Секторы 18/0 (BAM) и 18/1 (каталог) заняты.
+                bitmap[0] &= !0x03;
+                free -= 2;
+            }
             bytes[entry] = free;
             bytes[entry + 1..entry + 4].copy_from_slice(&bitmap);
         }
@@ -351,6 +361,26 @@ mod tests {
         assert_eq!(disk.sector(18, 0).unwrap()[1], 1);
         assert_eq!(disk.sector(18, 0).unwrap()[0xA2], b'A');
         assert_eq!(disk.sector(18, 0).unwrap()[0xA3], b'B');
+    }
+
+    #[test]
+    fn blank_disk_bam_counts_match_bitmaps() {
+        let disk = D64::blank(b"NEWDISK         ", b'A', b'B');
+        let bam = disk.sector(18, 0).unwrap();
+        for track in 1..=35u8 {
+            let entry = &bam[4 + (track as usize - 1) * 4..][..4];
+            let bits: u32 = entry[1..4].iter().map(|byte| byte.count_ones()).sum();
+            assert_eq!(entry[0] as u32, bits, "дорожка {track}");
+            for sector in D64::sectors_on_track(track)..24 {
+                assert_eq!(
+                    entry[1 + sector / 8] & (1 << (sector % 8)),
+                    0,
+                    "несуществующий сектор {track}/{sector} помечен свободным"
+                );
+            }
+        }
+        // 18/0 и 18/1 заняты.
+        assert_eq!(bam[4 + 17 * 4 + 1] & 0x03, 0);
     }
 
     #[test]

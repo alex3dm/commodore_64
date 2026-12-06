@@ -23,7 +23,9 @@ pub struct Drive {
     image: Option<D64>,
     dirty: [bool; 35],
     write_latch: Option<u8>,
+    write_byte: u8,
     write_bits: u8,
+    write_active: bool,
     half_track: i16,
     phase: u8,
     motor: bool,
@@ -48,7 +50,9 @@ impl Drive {
             image: None,
             dirty: [false; 35],
             write_latch: None,
+            write_byte: 0,
             write_bits: 0,
+            write_active: false,
             half_track: 36,
             phase: 2,
             motor: false,
@@ -66,7 +70,9 @@ impl Drive {
         self.image = Some(disk.clone());
         self.dirty = [false; 35];
         self.write_latch = None;
+        self.write_byte = 0;
         self.write_bits = 0;
+        self.write_active = false;
         let bam = disk.sector(18, 0).copied().unwrap_or([0u8; 256]);
         let id1 = if bam[0xA2] == 0 { 0x41 } else { bam[0xA2] };
         let id2 = if bam[0xA3] == 0 { 0x42 } else { bam[0xA3] };
@@ -83,7 +89,9 @@ impl Drive {
 
     pub fn reset(&mut self) {
         self.write_latch = None;
+        self.write_byte = 0;
         self.write_bits = 0;
+        self.write_active = false;
         self.ram.fill(0);
         self.via1.reset();
         self.via2.reset();
@@ -218,6 +226,20 @@ impl Drive {
     }
 
     fn update_mechanisms(&mut self) {
+        let write_mode = self.write_mode();
+        if write_mode && !self.write_active {
+            // Переход в режим записи: головка должна начать писать
+            // с границы байта, иначе GCR-поток окажется сдвинут на
+            // несколько бит и каталог не прочитается после SAVE.
+            self.write_active = true;
+            self.bit_position = (self.bit_position + 7) & !7;
+            self.bit_accumulator = 0;
+            self.write_bits = 0;
+            self.write_byte = 0;
+            self.write_latch = None;
+        } else if !write_mode {
+            self.write_active = false;
+        }
         let port_b = self.via2.port_b_output();
         let phase = port_b & 0x03;
         if phase != self.phase {
@@ -253,26 +275,30 @@ impl Drive {
         }
 
         let track = (((self.half_track + 1) / 2).clamp(1, 35)) as usize;
-        if self.write_mode() {
+        if write_mode {
             let Some(byte) = self.write_latch else {
                 return;
             };
-            self.bit_accumulator += 8;
-            if self.bit_accumulator < match track {
-                1..=17 => 32,
-                18..=24 => 30,
-                25..=30 => 28,
-                _ => 26,
-            } {
-                return;
-            }
-            self.bit_accumulator -= match track {
+            let byte_cycles = match track {
                 1..=17 => 32,
                 18..=24 => 30,
                 25..=30 => 28,
                 _ => 26,
             };
-            let bit = (byte >> (7 - self.write_bits)) & 1 != 0;
+            self.bit_accumulator += 8;
+            if self.bit_accumulator < byte_cycles {
+                return;
+            }
+            self.bit_accumulator -= byte_cycles;
+            if self.write_bits == 0 {
+                // Сдвиговый регистр 1541 перезагружается из PA на каждой
+                // границе байта, поэтому последний записанный байт
+                // повторяется, пока CPU не запишет новый. DOS пользуется
+                // этим, записывая один $FF и ожидая пять импульсов
+                // byte-ready для пяти sync-байт.
+                self.write_byte = byte;
+            }
+            let bit = (self.write_byte >> (7 - self.write_bits)) & 1 != 0;
             let track_data = &mut self.disk.as_mut().unwrap().tracks[track - 1];
             let index = (self.bit_position / 8) % track_data.len();
             if bit {
@@ -285,7 +311,6 @@ impl Drive {
             self.write_bits += 1;
             if self.write_bits == 8 {
                 self.write_bits = 0;
-                self.write_latch = None;
                 self.via2.set_ca1(true);
                 self.so_pending = 4;
             }
@@ -426,6 +451,9 @@ mod tests {
         drive.via2.write(0x03, 0xFF); // PA outputs
         drive.via2.write(0x02, 0x04); // PB2 motor output
         drive.via2.write(0x00, 0x04); // motor on
+        // Первый tick фиксирует переход в режим записи и сбрасывает
+        // состояние прошлого блока; DOS пишет первый байт уже после него.
+        drive.tick();
         drive.write(0x1C01, 0xAA);
         assert_eq!(drive.write_latch, Some(0xAA));
 
