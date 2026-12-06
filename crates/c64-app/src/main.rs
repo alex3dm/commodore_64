@@ -3,6 +3,7 @@
 mod audio;
 mod cli;
 mod demo;
+mod disks;
 mod demo_cart;
 mod headless;
 mod input;
@@ -164,7 +165,7 @@ pub(crate) fn prepare_blank_disk(path: &Path) -> Result<D64, String> {
 
 /// Сравнивает файлы по идентичности, а не по строке пути: ловит `./`,
 /// симлинки, хардлинки и различия регистра на нечувствительной ФС.
-fn same_file(left: &Path, right: &Path) -> bool {
+pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
     if let (Ok(left_meta), Ok(right_meta)) =
         (std::fs::metadata(left), std::fs::metadata(right))
     {
