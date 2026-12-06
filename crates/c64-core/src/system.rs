@@ -3,7 +3,7 @@
 use crate::bus::CpuBus;
 use crate::cart::Cart;
 use crate::cia::Cia;
-use crate::cpu::Cpu6510;
+use crate::cpu::{Cpu6510, TraceEntry};
 use crate::framebuffer::Framebuffer;
 use crate::joystick::{Joystick, JoystickPort};
 use crate::keyboard::Keyboard;
@@ -13,6 +13,27 @@ use crate::vic::{Vic, VicBus};
 
 /// Полный PAL-кадр: 63 цикла × 312 строк.
 pub const FRAME_CYCLES: u64 = 19_656;
+
+/// Снимок регистров для монитора и дампов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuRegisters {
+    pub a: u8,
+    pub x: u8,
+    pub y: u8,
+    pub sp: u8,
+    pub p: u8,
+    pub pc: u16,
+    pub cycles: u64,
+    pub instructions: u64,
+}
+
+/// Причина остановки `run_until_break`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakReason {
+    Pc(u16),
+    Raster(u16),
+    CycleLimit,
+}
 
 pub struct System {
     cpu: Cpu6510,
@@ -28,6 +49,8 @@ pub struct System {
     cart: Option<Cart>,
     cycles: u64,
     prev_cia2_irq: bool,
+    pc_breakpoint: Option<u16>,
+    raster_breakpoint: Option<u16>,
 }
 
 impl System {
@@ -59,6 +82,8 @@ impl System {
             cart,
             cycles: 0,
             prev_cia2_irq: false,
+            pc_breakpoint: None,
+            raster_breakpoint: None,
         };
         system.reset();
         system
@@ -171,6 +196,75 @@ impl System {
 
     pub fn cpu_cycles(&self) -> u64 {
         self.cpu.cycles()
+    }
+
+    pub fn registers(&self) -> CpuRegisters {
+        CpuRegisters {
+            a: self.cpu.a(),
+            x: self.cpu.x(),
+            y: self.cpu.y(),
+            sp: self.cpu.sp(),
+            p: self.cpu.p(),
+            pc: self.cpu.pc(),
+            cycles: self.cycles,
+            instructions: self.cpu.instructions_executed(),
+        }
+    }
+
+    pub fn enable_trace(&mut self, capacity: usize) {
+        self.cpu.enable_trace(capacity);
+    }
+
+    pub fn trace(&self) -> Vec<TraceEntry> {
+        self.cpu.trace()
+    }
+
+    pub fn set_pc_breakpoint(&mut self, pc: Option<u16>) {
+        self.pc_breakpoint = pc;
+    }
+
+    pub fn set_raster_breakpoint(&mut self, raster: Option<u16>) {
+        self.raster_breakpoint = raster;
+    }
+
+    /// Выполняет такты, пока не совпадёт PC/растр или не кончится лимит.
+    /// Первый такт не проверяется, чтобы не остановиться на текущем PC.
+    pub fn run_until_break(&mut self, max_cycles: u64) -> BreakReason {
+        let start = self.cycles;
+        let mut first = true;
+
+        while self.cycles - start < max_cycles {
+            if !first {
+                if let Some(pc) = self.pc_breakpoint {
+                    if self.cpu.pc() == pc {
+                        return BreakReason::Pc(pc);
+                    }
+                }
+                if let Some(raster) = self.raster_breakpoint {
+                    if self.vic.raster() == raster {
+                        return BreakReason::Raster(raster);
+                    }
+                }
+            }
+            self.tick();
+            first = false;
+        }
+
+        BreakReason::CycleLimit
+    }
+
+    /// Один шаг инструкции; `false`, если CPU застрял и не выполнил её.
+    pub fn step_instruction(&mut self) -> bool {
+        let target = self.cpu.instructions_executed() + 1;
+        let mut guard = 0;
+        while self.cpu.instructions_executed() < target {
+            if guard >= 1000 {
+                return false;
+            }
+            self.tick();
+            guard += 1;
+        }
+        true
     }
 
     pub fn vic(&self) -> &Vic {
