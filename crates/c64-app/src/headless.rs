@@ -23,8 +23,12 @@ pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
     Ok(())
 }
 
-/// Выполняет N кадров, пишет скриншот и WAV, если они запрошены.
+/// Выполняет N кадров, пишет скриншот, WAV и debug-дамп, если запрошены.
 pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
+    if let Some(capacity) = config.trace {
+        system.enable_trace(capacity);
+    }
+
     let mut audio = Vec::new();
     let mut scratch = Vec::new();
 
@@ -50,6 +54,51 @@ pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
         let mut writer = BufWriter::new(file);
         write_wav(&mut writer, &audio, AUDIO_SAMPLE_RATE)?;
         writer.flush()?;
+    }
+
+    if let Some(dir) = &config.dump_dir {
+        write_dump(dir, &system, config.trace.is_some())?;
+    }
+
+    Ok(())
+}
+
+fn write_dump(dir: &std::path::Path, system: &System, with_trace: bool) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+
+    let mut screen = BufWriter::new(File::create(dir.join("screen.ppm"))?);
+    write_ppm(&mut screen, system.framebuffer())?;
+    screen.flush()?;
+
+    std::fs::write(dir.join("ram.bin"), system.ram())?;
+
+    let regs = system.registers();
+    let mut regs_file = BufWriter::new(File::create(dir.join("regs.txt"))?);
+    writeln!(
+        regs_file,
+        "PC={:04X} A={:02X} X={:02X} Y={:02X} SP={:02X} P={:02X} CYCLES={} INSTRUCTIONS={} RASTER={}",
+        regs.pc,
+        regs.a,
+        regs.x,
+        regs.y,
+        regs.sp,
+        regs.p,
+        regs.cycles,
+        regs.instructions,
+        system.vic().raster()
+    )?;
+    regs_file.flush()?;
+
+    if with_trace {
+        let mut trace_file = BufWriter::new(File::create(dir.join("trace.txt"))?);
+        for entry in system.trace() {
+            writeln!(
+                trace_file,
+                "{:04X} {:02X} A={:02X} X={:02X} Y={:02X} SP={:02X} P={:02X}",
+                entry.pc, entry.opcode, entry.a, entry.x, entry.y, entry.sp, entry.p
+            )?;
+        }
+        trace_file.flush()?;
     }
 
     Ok(())
@@ -104,12 +153,47 @@ mod tests {
             wav: None,
             cart: None,
             demo_cart: false,
+            dump_dir: None,
+            trace: None,
         };
 
         run_headless(config, system).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(data.starts_with(b"P6\n384 272\n255\n"));
         std::fs::remove_file(&path).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn headless_writes_debug_dump() {
+        let dir = temp_roms("dump");
+        let out = std::env::temp_dir().join(format!("c64_dump_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let roms = Roms::load_from_dir(&dir).unwrap();
+        let system = System::new(roms);
+        let config = CliConfig {
+            headless: true,
+            frames: 1,
+            screenshot: None,
+            scale: 1,
+            roms: dir.clone(),
+            demo_tune: false,
+            sid_model: c64_core::sid::SidModel::Mos6581,
+            wav: None,
+            cart: None,
+            demo_cart: false,
+            dump_dir: Some(out.clone()),
+            trace: Some(32),
+        };
+
+        run_headless(config, system).unwrap();
+        assert_eq!(std::fs::read(out.join("ram.bin")).unwrap().len(), 65536);
+        assert!(std::fs::read_to_string(out.join("regs.txt"))
+            .unwrap()
+            .contains("PC="));
+        assert!(out.join("trace.txt").exists());
+        assert!(out.join("screen.ppm").exists());
+        std::fs::remove_dir_all(&out).ok();
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -133,6 +217,8 @@ mod tests {
             wav: Some(path.clone()),
             cart: None,
             demo_cart: false,
+            dump_dir: None,
+            trace: None,
         };
 
         run_headless(config, system).unwrap();

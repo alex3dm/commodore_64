@@ -17,6 +17,8 @@ pub struct CliConfig {
     pub wav: Option<PathBuf>,
     pub cart: Option<PathBuf>,
     pub demo_cart: bool,
+    pub dump_dir: Option<PathBuf>,
+    pub trace: Option<usize>,
 }
 
 /// Ошибка разбора аргументов.
@@ -28,6 +30,7 @@ pub enum CliError {
     InvalidScale(u32),
     InvalidSidModel(String),
     ConflictingProgram,
+    TraceNeedsDump,
 }
 
 impl std::fmt::Display for CliError {
@@ -48,6 +51,9 @@ impl std::fmt::Display for CliError {
                 f,
                 "выберите что-то одно: --cart, --demo-cart или --demo-tune"
             ),
+            CliError::TraceNeedsDump => {
+                write!(f, "--trace требует --dump-dir")
+            }
         }
     }
 }
@@ -67,6 +73,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         wav: None,
         cart: None,
         demo_cart: false,
+        dump_dir: None,
+        trace: None,
     };
 
     let mut args = args.into_iter();
@@ -80,6 +88,18 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--cart".into()))?;
                 config.cart = Some(PathBuf::from(value));
+            }
+            "--dump-dir" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--dump-dir".into()))?;
+                config.dump_dir = Some(PathBuf::from(value));
+            }
+            "--trace" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--trace".into()))?;
+                config.trace = Some(parse_number("--trace", &value)? as usize);
             }
             "--sid-model" => {
                 let value = args
@@ -137,6 +157,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
     if programs.iter().filter(|&&enabled| enabled).count() > 1 {
         return Err(CliError::ConflictingProgram);
     }
+    if config.trace.is_some() && config.dump_dir.is_none() {
+        return Err(CliError::TraceNeedsDump);
+    }
 
     Ok(config)
 }
@@ -165,6 +188,24 @@ mod tests {
         assert_eq!(cfg.wav, None);
         assert_eq!(cfg.cart, None);
         assert!(!cfg.demo_cart);
+        assert_eq!(cfg.dump_dir, None);
+        assert_eq!(cfg.trace, None);
+    }
+
+    #[test]
+    fn dump_dir_and_trace_are_parsed() {
+        let args = ["--dump-dir", "out", "--trace", "128"].map(String::from);
+        let cfg = parse_args(args).unwrap();
+        assert_eq!(cfg.dump_dir, Some(PathBuf::from("out")));
+        assert_eq!(cfg.trace, Some(128));
+    }
+
+    #[test]
+    fn trace_without_dump_dir_is_an_error() {
+        assert_eq!(
+            parse_args([String::from("--trace"), String::from("10")]).unwrap_err(),
+            CliError::TraceNeedsDump
+        );
     }
 
     #[test]
