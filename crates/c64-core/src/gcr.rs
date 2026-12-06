@@ -83,11 +83,19 @@ fn track_len(track: u8) -> usize {
 pub fn decode_track(stream: &[u8], track: u8) -> Vec<(u8, [u8; 256])> {
     let mut sectors = Vec::new();
     let mut seen = [false; 24];
-    // Дублируем всю дорожку: блок с длинным sync может пересечь границу
-    // в любом месте, а не только в пределах фиксированного префикса.
-    let mut circular = Vec::with_capacity(stream.len() * 2);
-    circular.extend_from_slice(stream);
-    circular.extend_from_slice(stream);
+    // Полная (или более длинная) дорожка круглая. Обрезанный поток
+    // нельзя замыкать: иначе его начало «продолжит» конец и декодер
+    // выдумает сектор из обрывка.
+    let circular = if stream.len() >= track_len(track) {
+        // Дублируем всю дорожку: блок с длинным sync может пересечь
+        // границу в любом месте, а не только в фиксированном префиксе.
+        let mut doubled = Vec::with_capacity(stream.len() * 2);
+        doubled.extend_from_slice(stream);
+        doubled.extend_from_slice(stream);
+        doubled
+    } else {
+        stream.to_vec()
+    };
 
     let mut position = 0;
     while let Some(sync) = find_sync_bytes(&circular, position) {
@@ -377,16 +385,17 @@ mod tests {
         assert!(sectors.iter().any(|(sector, _)| *sector == 1));
     }
 
-    #[test]
-    fn gcr_decoder_rejects_out_of_range_sector() {
-        let mut writer = BitWriter::new();
+    fn push_data_block(
+        writer: &mut BitWriter,
+        sector: u8,
+        track: u8,
+        id2: u8,
+        id1: u8,
+        data: &[u8; 256],
+    ) {
         for _ in 0..5 {
             writer.push_byte(0xFF);
         }
-        let sector = 22u8;
-        let track = 1u8;
-        let id2 = 0x42;
-        let id1 = 0x41;
         let checksum = sector ^ track ^ id2 ^ id1;
         for byte in [0x08, checksum, sector, track, id2, id1, 0x0F, 0x0F] {
             writer.push_gcr(byte);
@@ -398,21 +407,44 @@ mod tests {
             writer.push_byte(0xFF);
         }
         writer.push_gcr(0x07);
-        let mut data = [0u8; 256];
-        data[0] = 0x42;
         let mut data_checksum = 0u8;
-        for byte in data {
+        for &byte in data {
             writer.push_gcr(byte);
             data_checksum ^= byte;
         }
         writer.push_gcr(data_checksum);
         writer.push_gcr(0);
         writer.push_gcr(0);
+    }
 
+    #[test]
+    fn gcr_decoder_rejects_out_of_range_sector() {
+        let mut writer = BitWriter::new();
+        push_data_block(&mut writer, 22, 1, 0x42, 0x41, &[0x42; 256]);
         assert!(
-            decode_track(&writer.bytes, track).is_empty(),
+            decode_track(&writer.bytes, 1).is_empty(),
             "сектор 22 не существует на дорожке 1"
         );
+    }
+
+    #[test]
+    fn gcr_decoder_skips_out_of_range_block_in_track() {
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let valid = encode_track(&disk, 1, 0x41, 0x42);
+
+        let mut writer = BitWriter::new();
+        push_data_block(&mut writer, 22, 1, 0x42, 0x41, &[0xEE; 256]);
+        writer.bytes.extend_from_slice(&valid);
+
+        let sectors = decode_track(&writer.bytes, 1);
+        assert_eq!(sectors.len(), 21);
+        assert!(!sectors.iter().any(|(sector, _)| *sector == 22));
+        for (sector, data) in sectors {
+            assert_eq!(data, [sector; 256]);
+        }
     }
 
     #[test]
@@ -447,9 +479,21 @@ mod tests {
 
     #[test]
     fn gcr_decoder_handles_truncated_stream() {
-        let stream = encode_track(&empty_d64(), 1, 0x41, 0x42);
-        let sectors = decode_track(&stream[..200], 1);
-        assert!(sectors.len() < 21);
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let stream = encode_track(&disk, 1, 0x41, 0x42);
+        for length in [0, 10, 100, 200, 300, 375, 500, 700, 1000, 2000, stream.len() - 1] {
+            let sectors = decode_track(&stream[..length], 1);
+            assert!(sectors.len() <= 21);
+            for (sector, data) in sectors {
+                assert_eq!(
+                    data, [sector; 256],
+                    "обрезанный поток length={length} дал ложные данные сектора {sector}"
+                );
+            }
+        }
     }
 
     #[test]
