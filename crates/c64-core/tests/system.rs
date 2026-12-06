@@ -163,3 +163,44 @@ fn io_write_does_not_touch_ram() {
     assert_eq!(ram[0xD020], 0x00);
     assert_eq!(vic.read_register(0xD020), 0x03);
 }
+
+#[test]
+fn all_ram_port_routes_d000_to_ram() {
+    let mut ram = [0u8; 65536];
+    ram[0xD020] = 0x11;
+    ram[0xD800] = 0x44;
+    ram[0xDFFF] = 0x22;
+    let mut color_ram = [0u8; 1024];
+    color_ram[0] = 0x0A;
+    let roms = fake_roms();
+    let mut vic = Vic::new();
+    let mut sid = Sid::new();
+    let mut cia1 = Cia::new();
+    let mut cia2 = Cia::new();
+
+    {
+        let mut bus = CpuBus {
+            ram: &mut ram,
+            color_ram: &mut color_ram,
+            roms: &roms,
+            vic: &mut vic,
+            sid: &mut sid,
+            cia1: &mut cia1,
+            cia2: &mut cia2,
+            cpu_port: 0x34,
+            cart: None,
+        };
+        assert_eq!(bus.read(0xD020), 0x11);
+        assert_eq!(bus.read(0xD800), 0x44);
+        assert_eq!(bus.read(0xDFFF), 0x22);
+        bus.write(0xD020, 0x33);
+        bus.write(0xD800, 0x55);
+        bus.write(0xDFFF, 0x66);
+    }
+
+    assert_eq!(ram[0xD020], 0x33);
+    assert_eq!(ram[0xD800], 0x55);
+    assert_eq!(ram[0xDFFF], 0x66);
+    assert_eq!(vic.read_register(0xD020), 0x00);
+    assert_eq!(color_ram[0], 0x0A);
+}

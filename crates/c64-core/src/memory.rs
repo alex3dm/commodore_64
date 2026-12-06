@@ -66,6 +66,9 @@ pub fn decode_cpu_lines(addr: u16, port: u8, game: bool, exrom: bool) -> CpuRegi
         // При LORAM=0 и HIRAM=0 CHAREN не влияет на $D000-$DFFF:
         // $30 и $34 открывают RAM, а не I/O или Character ROM.
         0xD000..=0xDFFF if !loran && !hiram => CpuRegion::Ram,
+        // В 16K-режиме CHAROM зависит только от HIRAM и CHAREN:
+        // при $01=$31 (HIRAM=0, CHAREN=0) там RAM.
+        0xD000..=0xDFFF if !game && !exrom && !hiram && !charen => CpuRegion::Ram,
         0xD000..=0xDFFF if charen => CpuRegion::Io,
         0xD000..=0xDFFF => CpuRegion::CharRom,
         0xE000..=0xFFFF if hiram => CpuRegion::KernalRom,
@@ -150,6 +153,15 @@ mod tests {
         assert_eq!(
             decode_cpu_lines(0xA000, 0x32, false, false),
             CpuRegion::CartHigh
+        );
+        // В 16K-режиме при $01=$31 нет ни CHARGEN, ни I/O — только RAM.
+        assert_eq!(
+            decode_cpu_lines(0xD000, 0x31, false, false),
+            CpuRegion::Ram
+        );
+        assert_eq!(
+            decode_cpu_lines(0xDFFF, 0x31, false, false),
+            CpuRegion::Ram
         );
         assert_eq!(
             decode_cpu_lines(0xE000, 0x37, false, false),

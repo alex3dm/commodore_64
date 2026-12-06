@@ -292,7 +292,7 @@ Expected: FAIL — нет `decode_cpu_lines`, `CartLow`, поля `cart`.
 - `decode_cpu_lines`:
   - Ultimax (`!game && exrom`): `$0000–$0FFF` RAM, `$8000–$9FFF` CartLow, `$D000–$DFFF` I/O, `$E000–$FFFF` CartHigh, остальное OpenBus.
   - Normal 8K (`game && !exrom`): ROML при LORAM && HIRAM; остальное — обычная карта (BASIC/KERNAL/IO).
-  - Normal 16K (`!game && !exrom`): ROML при LORAM && HIRAM; ROMH при HIRAM; остальное — обычная карта.
+  - Normal 16K (`!game && !exrom`): ROML при LORAM && HIRAM; ROMH при HIRAM; остальное — обычная карта. Исключение: при `$01=$31` (HIRAM=0, CHAREN=0) в `$D000-$DFFF` RAM, а не CHARGEN.
   - Без картриджа — прежнее поведение.
 - `CpuBus`: поле `cart: Option<&Cart>`; линии берутся из `cart.game()/exrom()`, без картриджа — `(true, true)`.
 - Чтение `CartLow`/`CartHigh` — из банок; `OpenBus` — `0xFF`.
