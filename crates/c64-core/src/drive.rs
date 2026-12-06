@@ -170,6 +170,9 @@ impl Drive {
         let port_b = self.via2.port_b_output();
         let phase = port_b & 0x03;
         if phase != self.phase {
+            // Низкие 2 бита — номер фазы 0..3; внешний драйвер шагового
+            // двигателя сам переводит его в Gray-последовательность
+            // 0 -> 1 -> 3 -> 2. Для модели важна разность номеров.
             match (self.phase, phase) {
                 (0, 1) | (1, 2) | (2, 3) | (3, 0) => {
                     self.half_track = (self.half_track + 1).min(70)
@@ -247,13 +250,23 @@ impl Drive {
             self.bits = 0;
             self.via2.set_input_a(self.shift);
             self.via2.set_ca1(true);
-            if self.via2.pcr() & 0x0E == 0x0E {
+            if self.via2.pcr() & 0xE0 == 0xE0 {
                 self.so_pending = 4;
             }
             self.shift = 0;
         }
         self.via2
             .set_input_b(0x10 | if self.sync { 0x00 } else { 0x80 });
+    }
+}
+
+fn sequence_index(phase: u8) -> u8 {
+    match phase {
+        0 => 0,
+        1 => 1,
+        3 => 2,
+        2 => 3,
+        _ => 0,
     }
 }
 

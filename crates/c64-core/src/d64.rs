@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 const D64_SIZE: usize = 174_848;
-const D64_SIZE_40: usize = 175_531;
+const D64_SIZE_40: usize = 196_608;
 
 /// Одна запись каталога.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,17 +25,66 @@ impl D64 {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, D64Error> {
         let tracks = match bytes.len() {
             D64_SIZE => 35,
-            D64_SIZE_40 => 35,
+            D64_SIZE_40 => 40,
             _ => {
                 return Err(D64Error::WrongSize {
                     actual: bytes.len(),
                 });
             }
         };
-        Ok(Self {
+        let disk = Self {
             bytes: bytes.to_vec(),
             tracks,
-        })
+        };
+        disk.validate()?;
+        Ok(disk)
+    }
+
+    /// Проверяет каталог и цепочки файлов на выход за диск и циклы.
+    pub fn validate(&self) -> Result<(), D64Error> {
+        let mut track = 18u8;
+        let mut sector = 1u8;
+        let mut visited = 0;
+        loop {
+            let data = self.sector(track, sector).ok_or_else(|| {
+                D64Error::Invalid(format!("каталог ссылается на {track}/{sector}"))
+            })?;
+            for index in 0..8 {
+                let entry = &data[index * 32..index * 32 + 32];
+                if entry[2] != 0 {
+                    self.validate_chain(entry[3], entry[4])?;
+                }
+            }
+            let next_track = data[0];
+            let next_sector = data[1];
+            if next_track == 0 || next_sector == 0xFF {
+                return Ok(());
+            }
+            track = next_track;
+            sector = next_sector;
+            visited += 1;
+            if visited > 64 {
+                return Err(D64Error::Invalid("цикл каталога".into()));
+            }
+        }
+    }
+
+    fn validate_chain(&self, mut track: u8, mut sector: u8) -> Result<(), D64Error> {
+        let mut visited = 0;
+        loop {
+            let data = self.sector(track, sector).ok_or_else(|| {
+                D64Error::Invalid(format!("файл ссылается на {track}/{sector}"))
+            })?;
+            if data[0] == 0 {
+                return Ok(());
+            }
+            track = data[0];
+            sector = data[1];
+            visited += 1;
+            if visited > 683 {
+                return Err(D64Error::Invalid("цикл файла".into()));
+            }
+        }
     }
 
     pub fn from_file(path: &Path) -> Result<Self, D64Error> {
@@ -78,17 +127,17 @@ impl D64 {
                 break;
             };
             for index in 0..8 {
-                let offset = 2 + index * 32;
+                let offset = index * 32;
                 let entry = &data[offset..offset + 32];
-                let file_type = entry[0];
+                let file_type = entry[2];
                 if file_type == 0 {
                     return entries;
                 }
                 entries.push(DirectoryEntry {
-                    name: petscii_name(&entry[3..19]),
+                    name: petscii_name(&entry[5..21]),
                     file_type,
-                    track: entry[1],
-                    sector: entry[2],
+                    track: entry[3],
+                    sector: entry[4],
                     blocks: u16::from_le_bytes([entry[30], entry[31]]),
                 });
             }
@@ -150,6 +199,7 @@ fn petscii_name(bytes: &[u8]) -> String {
 pub enum D64Error {
     Read { path: PathBuf, source: std::io::Error },
     WrongSize { actual: usize },
+    Invalid(String),
 }
 
 impl fmt::Display for D64Error {
@@ -161,6 +211,7 @@ impl fmt::Display for D64Error {
             Self::WrongSize { actual } => {
                 write!(f, "размер D64 {actual} байт не поддерживается")
             }
+            Self::Invalid(message) => write!(f, "некорректный D64: {message}"),
         }
     }
 }
@@ -203,6 +254,25 @@ mod tests {
     #[test]
     fn d64_rejects_wrong_size() {
         assert!(D64::from_bytes(&[0u8; 100]).is_err());
+        assert!(D64::from_bytes(&vec![0u8; 175_531]).is_err());
+    }
+
+    #[test]
+    fn d64_supports_40_tracks() {
+        let disk = D64::from_bytes(&vec![0u8; 196_608]).unwrap();
+        assert!(disk.sector(40, 16).is_some());
+    }
+
+    #[test]
+    fn d64_rejects_broken_chains() {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let dir = D64::track_offset(18) + 256;
+        bytes[dir] = 0;
+        bytes[dir + 1] = 0xFF;
+        bytes[dir + 2] = 0x82;
+        bytes[dir + 3] = 99; // нет такой дорожки
+        bytes[dir + 4] = 0;
+        assert!(D64::from_bytes(&bytes).is_err());
     }
 
     #[test]

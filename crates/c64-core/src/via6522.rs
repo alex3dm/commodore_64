@@ -16,6 +16,7 @@ pub struct Via6522 {
     t2_running: bool,
 
     sr: u8,
+    sr_count: u8,
     acr: u8,
     pcr: u8,
     ifr: u8,
@@ -40,6 +41,7 @@ impl Via6522 {
             t2_latch: 0,
             t2_running: false,
             sr: 0,
+            sr_count: 0,
             acr: 0,
             pcr: 0,
             ifr: 0,
@@ -79,6 +81,8 @@ impl Via6522 {
             0x0B => self.acr,
             0x0C => self.pcr,
             0x0D => {
+                // 6522: чтение IFR очищает все флаги; запись 1 в IFR
+                // очищает выбранные.
                 let value = self.ifr | if self.irq() { 0x80 } else { 0 };
                 self.ifr = 0;
                 value
@@ -157,6 +161,11 @@ impl Via6522 {
                     } else {
                         self.sr >>= 1;
                     }
+                    self.sr_count += 1;
+                    if self.sr_count == 8 {
+                        self.sr_count = 0;
+                        self.ifr |= 0x04;
+                    }
                 }
                 if self.acr & 0x20 == 0 && shift == 0 {
                     self.t2_running = false;
@@ -196,7 +205,13 @@ impl Via6522 {
     }
 
     pub fn set_ca1(&mut self, level: bool) {
-        if level && !self.ca1_level {
+        let positive = self.pcr & 0x01 != 0;
+        let edge = if positive {
+            level && !self.ca1_level
+        } else {
+            !level && self.ca1_level
+        };
+        if edge {
             self.ifr |= 0x02;
         }
         self.ca1_level = level;
@@ -204,7 +219,13 @@ impl Via6522 {
 
     /// CA2: активный фронт выставляет IFR bit 0.
     pub fn set_ca2(&mut self, level: bool) {
-        if level && !self.ca2_level {
+        let positive = self.pcr & 0x10 != 0;
+        let edge = if positive {
+            level && !self.ca2_level
+        } else {
+            !level && self.ca2_level
+        };
+        if edge {
             self.ifr |= 0x01;
         }
         self.ca2_level = level;
@@ -212,6 +233,14 @@ impl Via6522 {
 
     pub fn pcr(&self) -> u8 {
         self.pcr
+    }
+
+    pub fn ifr(&self) -> u8 {
+        self.ifr
+    }
+
+    pub fn ier(&self) -> u8 {
+        self.ier
     }
 
 }
@@ -277,13 +306,16 @@ mod tests {
             via.tick();
         }
         assert_eq!(via.read(0x0A), 0x00);
+        assert_eq!(via.ifr() & 0x04, 0x04, "SR завершает 8 бит");
     }
 
     #[test]
-    fn control_line_flags_use_standard_ca_bits() {
+    fn control_line_flags_use_project_ca_bits() {
         let mut via = Via6522::new();
+        via.write(0x0C, 0x01);
         via.set_ca1(true);
         assert_eq!(via.read(0x0D) & 0x02, 0x02);
+        via.write(0x0C, 0x10);
         via.set_ca2(true);
         assert_eq!(via.read(0x0D) & 0x01, 0x01);
     }

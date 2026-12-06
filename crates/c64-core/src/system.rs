@@ -361,9 +361,9 @@ impl System {
         let ddrb = drive.via1().ddr_b();
         let orb = drive.via1().port_b_output();
         // 7406/gate array: PB1=1 тянет DATA низко, PB4=0 подтверждает
-        // активный ATN. Незадействованный вход VIA имеет подтяжку вверх.
-        let data_out = (ddrb & 0x02 == 0) || (orb & 0x02 != 0);
-        let atn_ack = ((ddrb & 0x10 == 0) || (orb & 0x10 == 0)) && !c64_atn;
+        // активный ATN. Тянет только выход (DDR=1), вход подтянут вверх.
+        let data_out = ddrb & 0x02 != 0 && orb & 0x02 != 0;
+        let atn_ack = ddrb & 0x10 != 0 && orb & 0x10 == 0 && !c64_atn;
         let drive_data = !(data_out || atn_ack);
         let drive_clock = !(ddrb & 0x08 != 0 && orb & 0x08 != 0);
         // PB4 — ATNA, не линия ATN; ATN на шине тянет только C64.
@@ -404,7 +404,7 @@ impl System {
         }
         input_b &= !0x60; // device 8: перемычки 00
         drive.via1_mut().set_input_b(input_b);
-        // В 1541 ATN заведён на CA1; DOS включает IER bit1 ($82).
+        // В этой модели ATN/CA1 выставляет IFR bit1, как ожидает DOS.
         drive.via1_mut().set_ca1(!bus.atn());
     }
 
@@ -417,9 +417,8 @@ impl System {
         let ddrb = drive.via1().ddr_b();
         let orb = drive.via1().port_b_output();
         let c64_atn = self.cia2.port_a_output() & 0x08 == 0;
-        self.iec_drive_prev_data =
-            !((ddrb & 0x02 != 0 && orb & 0x02 != 0)
-                || (ddrb & 0x10 != 0 && orb & 0x10 == 0 && !c64_atn));
+        self.iec_drive_prev_data = !((ddrb & 0x02 != 0 && orb & 0x02 != 0)
+            || (ddrb & 0x10 != 0 && orb & 0x10 == 0 && !c64_atn));
         self.iec_drive_prev_clock = !(ddrb & 0x08 != 0 && orb & 0x08 != 0);
     }
 
