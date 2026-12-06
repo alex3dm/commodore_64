@@ -95,6 +95,70 @@ impl D64 {
         Self::from_bytes(&bytes)
     }
 
+    pub fn write_sector(
+        &mut self,
+        track: u8,
+        sector: u8,
+        data: &[u8; 256],
+    ) -> Result<(), D64Error> {
+        if track == 0
+            || track > self.tracks
+            || sector as usize >= Self::sectors_on_track(track)
+        {
+            return Err(D64Error::Invalid(format!(
+                "сектор {track}/{sector} вне диска"
+            )));
+        }
+        let offset = Self::track_offset(track) + sector as usize * 256;
+        self.bytes[offset..offset + 256].copy_from_slice(data);
+        Ok(())
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.bytes.clone()
+    }
+
+    pub fn write_file(&self, path: &Path) -> Result<(), D64Error> {
+        std::fs::write(path, &self.bytes).map_err(|source| D64Error::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    /// Пустой отформатированный 35-дорожечный диск.
+    pub fn blank(name: &[u8; 16], id1: u8, id2: u8) -> Self {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let bam = 17 * 21 * 256;
+        bytes[bam] = 18;
+        bytes[bam + 1] = 1;
+        bytes[bam + 2] = 0x41; // DOS version
+        bytes[bam + 0x90..bam + 0xA0].copy_from_slice(name);
+        bytes[bam + 0xA2] = id1;
+        bytes[bam + 0xA3] = id2;
+        bytes[bam + 0xA5] = 0x41; // DOS type "A"
+
+        for track in 1..=35u8 {
+            let entry = bam + 4 + (track as usize - 1) * 4;
+            let sectors = Self::sectors_on_track(track);
+            let (free, bitmap) = if track == 18 {
+                (17, [0xFC, 0xFF, 0xFF])
+            } else {
+                (sectors as u8, [0xFF, 0xFF, 0xFF])
+            };
+            bytes[entry] = free;
+            bytes[entry + 1..entry + 4].copy_from_slice(&bitmap);
+        }
+
+        let dir = bam + 256;
+        bytes[dir] = 0;
+        bytes[dir + 1] = 0xFF;
+
+        Self {
+            bytes,
+            tracks: 35,
+        }
+    }
+
     pub fn sectors_on_track(track: u8) -> usize {
         match track {
             1..=17 => 21,
@@ -198,6 +262,7 @@ fn petscii_name(bytes: &[u8]) -> String {
 #[derive(Debug)]
 pub enum D64Error {
     Read { path: PathBuf, source: std::io::Error },
+    Write { path: PathBuf, source: std::io::Error },
     WrongSize { actual: usize },
     Invalid(String),
 }
@@ -207,6 +272,9 @@ impl fmt::Display for D64Error {
         match self {
             Self::Read { path, source } => {
                 write!(f, "не удалось прочитать {}: {source}", path.display())
+            }
+            Self::Write { path, source } => {
+                write!(f, "не удалось записать {}: {source}", path.display())
             }
             Self::WrongSize { actual } => {
                 write!(f, "размер D64 {actual} байт не поддерживается")
@@ -261,6 +329,34 @@ mod tests {
     fn d64_supports_40_tracks() {
         let disk = D64::from_bytes(&vec![0u8; 196_608]).unwrap();
         assert!(disk.sector(40, 16).is_some());
+    }
+
+    #[test]
+    fn write_sector_changes_only_target() {
+        let mut disk = test_d64();
+        let before = disk.sector(1, 0).copied().unwrap();
+        let data = [0x5Au8; 256];
+        disk.write_sector(1, 1, &data).unwrap();
+        assert_eq!(disk.sector(1, 1), Some(&data));
+        assert_eq!(disk.sector(1, 0), Some(&before));
+        assert_eq!(disk.to_bytes().len(), 174_848);
+    }
+
+    #[test]
+    fn blank_disk_has_bam_and_empty_directory() {
+        let disk = D64::blank(b"NEWDISK         ", b'A', b'B');
+        assert!(disk.directory().is_empty());
+        assert_eq!(disk.sector(18, 0).unwrap()[0], 18);
+        assert_eq!(disk.sector(18, 0).unwrap()[1], 1);
+        assert_eq!(disk.sector(18, 0).unwrap()[0xA2], b'A');
+        assert_eq!(disk.sector(18, 0).unwrap()[0xA3], b'B');
+    }
+
+    #[test]
+    fn write_sector_rejects_bad_address() {
+        let mut disk = test_d64();
+        assert!(disk.write_sector(99, 0, &[0; 256]).is_err());
+        assert!(disk.write_sector(1, 99, &[0; 256]).is_err());
     }
 
     #[test]
