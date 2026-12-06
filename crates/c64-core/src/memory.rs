@@ -63,6 +63,9 @@ pub fn decode_cpu_lines(addr: u16, port: u8, game: bool, exrom: bool) -> CpuRegi
 
     match addr {
         0xA000..=0xBFFF if loran && hiram => CpuRegion::BasicRom,
+        // При LORAM=0 и HIRAM=0 CHAREN не влияет на $D000-$DFFF:
+        // $30 и $34 открывают RAM, а не I/O или Character ROM.
+        0xD000..=0xDFFF if !loran && !hiram => CpuRegion::Ram,
         0xD000..=0xDFFF if charen => CpuRegion::Io,
         0xD000..=0xDFFF => CpuRegion::CharRom,
         0xE000..=0xFFFF if hiram => CpuRegion::KernalRom,
@@ -92,11 +95,13 @@ mod tests {
             (0x37, CpuRegion::BasicRom, CpuRegion::Io, CpuRegion::KernalRom),
             (0x36, CpuRegion::Ram, CpuRegion::Io, CpuRegion::KernalRom),
             (0x35, CpuRegion::Ram, CpuRegion::Io, CpuRegion::Ram),
-            (0x34, CpuRegion::Ram, CpuRegion::Io, CpuRegion::Ram),
+            // При LORAM=0 и HIRAM=0 PLA игнорирует CHAREN: $30 и $34
+            // открывают RAM, а не I/O или Character ROM.
+            (0x34, CpuRegion::Ram, CpuRegion::Ram, CpuRegion::Ram),
             (0x33, CpuRegion::BasicRom, CpuRegion::CharRom, CpuRegion::KernalRom),
             (0x32, CpuRegion::Ram, CpuRegion::CharRom, CpuRegion::KernalRom),
             (0x31, CpuRegion::Ram, CpuRegion::CharRom, CpuRegion::Ram),
-            (0x30, CpuRegion::Ram, CpuRegion::CharRom, CpuRegion::Ram),
+            (0x30, CpuRegion::Ram, CpuRegion::Ram, CpuRegion::Ram),
         ];
 
         for (port, a, d, e) in cases {
@@ -203,14 +208,14 @@ mod tests {
             assert_eq!(decode_cpu(0x0000, port), CpuRegion::Ram);
             assert_eq!(decode_cpu(0x9FFF, port), CpuRegion::Ram);
             assert_eq!(decode_cpu(0xC000, port), CpuRegion::Ram);
-            assert_eq!(
-                decode_cpu(0xDFFF, port),
-                if port & 0x04 != 0 {
-                    CpuRegion::Io
-                } else {
-                    CpuRegion::CharRom
-                }
-            );
         }
+        // $D000-$DFFF: I/O только когда хотя бы один ROM включён и
+        // CHAREN=1; при LORAM=HIRAM=0 там всегда RAM.
+        assert_eq!(decode_cpu(0xDFFF, 0x37), CpuRegion::Io);
+        assert_eq!(decode_cpu(0xDFFF, 0x35), CpuRegion::Io);
+        assert_eq!(decode_cpu(0xDFFF, 0x36), CpuRegion::Io);
+        assert_eq!(decode_cpu(0xDFFF, 0x33), CpuRegion::CharRom);
+        assert_eq!(decode_cpu(0xDFFF, 0x34), CpuRegion::Ram);
+        assert_eq!(decode_cpu(0xDFFF, 0x30), CpuRegion::Ram);
     }
 }
