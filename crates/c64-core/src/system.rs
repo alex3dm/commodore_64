@@ -223,6 +223,10 @@ impl System {
         self.pc_breakpoint = pc;
     }
 
+    pub fn pc_breakpoint(&self) -> Option<u16> {
+        self.pc_breakpoint
+    }
+
     pub fn set_raster_breakpoint(&mut self, raster: Option<u16>) {
         self.raster_breakpoint = raster;
     }

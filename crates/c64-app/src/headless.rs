@@ -155,6 +155,7 @@ mod tests {
             demo_cart: false,
             dump_dir: None,
             trace: None,
+            monitor: false,
         };
 
         run_headless(config, system).unwrap();
@@ -184,6 +185,7 @@ mod tests {
             demo_cart: false,
             dump_dir: Some(out.clone()),
             trace: Some(32),
+            monitor: false,
         };
 
         run_headless(config, system).unwrap();
@@ -219,6 +221,7 @@ mod tests {
             demo_cart: false,
             dump_dir: None,
             trace: None,
+            monitor: false,
         };
 
         run_headless(config, system).unwrap();

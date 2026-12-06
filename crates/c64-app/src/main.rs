@@ -6,6 +6,7 @@ mod demo;
 mod demo_cart;
 mod headless;
 mod input;
+mod monitor;
 mod wav;
 mod window;
 
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
@@ -52,6 +53,16 @@ fn main() -> ExitCode {
         let mut boot_audio = Vec::new();
         system.drain_audio(&mut boot_audio);
         demo::start(&mut system);
+    }
+
+    if config.monitor {
+        return match monitor::run(system) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("монитор: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let result = if config.headless {

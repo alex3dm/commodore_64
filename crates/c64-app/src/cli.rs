@@ -19,6 +19,7 @@ pub struct CliConfig {
     pub demo_cart: bool,
     pub dump_dir: Option<PathBuf>,
     pub trace: Option<usize>,
+    pub monitor: bool,
 }
 
 /// Ошибка разбора аргументов.
@@ -31,6 +32,7 @@ pub enum CliError {
     InvalidSidModel(String),
     ConflictingProgram,
     TraceNeedsDump,
+    ConflictingMode,
 }
 
 impl std::fmt::Display for CliError {
@@ -54,6 +56,9 @@ impl std::fmt::Display for CliError {
             CliError::TraceNeedsDump => {
                 write!(f, "--trace требует --dump-dir")
             }
+            CliError::ConflictingMode => {
+                write!(f, "нельзя одновременно --headless и --monitor")
+            }
         }
     }
 }
@@ -75,6 +80,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         demo_cart: false,
         dump_dir: None,
         trace: None,
+        monitor: false,
     };
 
     let mut args = args.into_iter();
@@ -83,6 +89,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
             "--headless" => config.headless = true,
             "--demo-tune" => config.demo_tune = true,
             "--demo-cart" => config.demo_cart = true,
+            "--monitor" => config.monitor = true,
             "--cart" => {
                 let value = args
                     .next()
@@ -160,6 +167,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
     if config.trace.is_some() && config.dump_dir.is_none() {
         return Err(CliError::TraceNeedsDump);
     }
+    if config.monitor && config.headless {
+        return Err(CliError::ConflictingMode);
+    }
 
     Ok(config)
 }
@@ -190,6 +200,21 @@ mod tests {
         assert!(!cfg.demo_cart);
         assert_eq!(cfg.dump_dir, None);
         assert_eq!(cfg.trace, None);
+        assert!(!cfg.monitor);
+    }
+
+    #[test]
+    fn monitor_is_parsed() {
+        assert!(parse_args([String::from("--monitor")]).unwrap().monitor);
+    }
+
+    #[test]
+    fn monitor_and_headless_conflict() {
+        let args = ["--monitor", "--headless"].map(String::from);
+        assert_eq!(
+            parse_args(args).unwrap_err(),
+            CliError::ConflictingMode
+        );
     }
 
     #[test]
