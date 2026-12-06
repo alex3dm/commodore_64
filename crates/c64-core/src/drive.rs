@@ -2,8 +2,8 @@
 
 use crate::bus::Bus;
 use crate::cpu::Cpu6510;
-use crate::d64::D64;
-use crate::gcr::encode_track;
+use crate::d64::{D64, D64Error};
+use crate::gcr::{commit_track, encode_track};
 use crate::via6522::Via6522;
 
 const RAM_SIZE: usize = 0x0800;
@@ -20,6 +20,10 @@ pub struct Drive {
     via1: Via6522,
     via2: Via6522,
     disk: Option<Disk>,
+    image: Option<D64>,
+    dirty: [bool; 35],
+    write_latch: Option<u8>,
+    write_bits: u8,
     half_track: i16,
     phase: u8,
     motor: bool,
@@ -41,6 +45,10 @@ impl Drive {
             via1: Via6522::new(),
             via2: Via6522::new(),
             disk: None,
+            image: None,
+            dirty: [false; 35],
+            write_latch: None,
+            write_bits: 0,
             half_track: 36,
             phase: 2,
             motor: false,
@@ -55,6 +63,10 @@ impl Drive {
     }
 
     pub fn insert(&mut self, disk: D64) {
+        self.image = Some(disk.clone());
+        self.dirty = [false; 35];
+        self.write_latch = None;
+        self.write_bits = 0;
         let bam = disk.sector(18, 0).copied().unwrap_or([0u8; 256]);
         let id1 = if bam[0xA2] == 0 { 0x41 } else { bam[0xA2] };
         let id2 = if bam[0xA3] == 0 { 0x42 } else { bam[0xA3] };
@@ -70,6 +82,8 @@ impl Drive {
     }
 
     pub fn reset(&mut self) {
+        self.write_latch = None;
+        self.write_bits = 0;
         self.ram.fill(0);
         self.via1.reset();
         self.via2.reset();
@@ -89,6 +103,7 @@ impl Drive {
             rom: &self.rom,
             via1: &mut self.via1,
             via2: &mut self.via2,
+            write_latch: &mut self.write_latch,
         };
         self.cpu.reset(&mut bus);
     }
@@ -112,6 +127,7 @@ impl Drive {
                 rom: &self.rom,
                 via1: &mut self.via1,
                 via2: &mut self.via2,
+                write_latch: &mut self.write_latch,
             };
             self.cpu.tick(&mut bus);
         }
@@ -142,6 +158,31 @@ impl Drive {
         self.motor
     }
 
+    pub fn image(&self) -> Option<&D64> {
+        self.image.as_ref()
+    }
+
+    pub fn image_mut(&mut self) -> Option<&mut D64> {
+        self.image.as_mut()
+    }
+
+    pub fn commit(&mut self) -> Result<usize, D64Error> {
+        let Some(image) = &mut self.image else {
+            return Ok(0);
+        };
+        let Some(disk) = &self.disk else {
+            return Ok(0);
+        };
+        let mut total = 0;
+        for index in 0..35 {
+            if self.dirty[index] {
+                total += commit_track(image, &disk.tracks[index], (index + 1) as u8)?;
+                self.dirty[index] = false;
+            }
+        }
+        Ok(total)
+    }
+
     pub fn pc(&self) -> u16 {
         self.cpu.pc()
     }
@@ -160,10 +201,20 @@ impl Drive {
         match addr {
             0x0000..=0x0FFF => self.ram[(addr as usize) & 0x07FF] = value,
             0x1800..=0x1BFF => self.via1.write((addr & 0x0F) as u8, value),
-            0x1C00..=0x1FFF => self.via2.write((addr & 0x0F) as u8, value),
+            0x1C00..=0x1FFF => {
+                let reg = (addr & 0x0F) as u8;
+                self.via2.write(reg, value);
+                if reg == 0x01 && self.write_mode() {
+                    self.write_latch = Some(value);
+                }
+            }
             0xC000..=0xFFFF => {}
             _ => {}
         }
+    }
+
+    fn write_mode(&self) -> bool {
+        self.via2.pcr() & 0xE0 == 0xC0 && self.via2.ddr_a() == 0xFF
     }
 
     fn update_mechanisms(&mut self) {
@@ -202,6 +253,44 @@ impl Drive {
         }
 
         let track = (((self.half_track + 1) / 2).clamp(1, 35)) as usize;
+        if self.write_mode() {
+            let Some(byte) = self.write_latch else {
+                return;
+            };
+            self.bit_accumulator += 8;
+            if self.bit_accumulator < match track {
+                1..=17 => 32,
+                18..=24 => 30,
+                25..=30 => 28,
+                _ => 26,
+            } {
+                return;
+            }
+            self.bit_accumulator -= match track {
+                1..=17 => 32,
+                18..=24 => 30,
+                25..=30 => 28,
+                _ => 26,
+            };
+            let bit = (byte >> (7 - self.write_bits)) & 1 != 0;
+            let track_data = &mut self.disk.as_mut().unwrap().tracks[track - 1];
+            let index = (self.bit_position / 8) % track_data.len();
+            if bit {
+                track_data[index] |= 1 << (7 - (self.bit_position % 8));
+            } else {
+                track_data[index] &= !(1 << (7 - (self.bit_position % 8)));
+            }
+            self.bit_position = (self.bit_position + 1) % (track_data.len() * 8);
+            self.dirty[track - 1] = true;
+            self.write_bits += 1;
+            if self.write_bits == 8 {
+                self.write_bits = 0;
+                self.write_latch = None;
+                self.via2.set_ca1(true);
+                self.so_pending = 4;
+            }
+            return;
+        }
         let cycles_per_byte = match track {
             1..=17 => 32,
             18..=24 => 30,
@@ -260,21 +349,12 @@ impl Drive {
     }
 }
 
-fn sequence_index(phase: u8) -> u8 {
-    match phase {
-        0 => 0,
-        1 => 1,
-        3 => 2,
-        2 => 3,
-        _ => 0,
-    }
-}
-
 struct DriveBus<'a> {
     ram: &'a mut [u8; RAM_SIZE],
     rom: &'a [u8; ROM_SIZE],
     via1: &'a mut Via6522,
     via2: &'a mut Via6522,
+    write_latch: &'a mut Option<u8>,
 }
 
 impl Bus for DriveBus<'_> {
@@ -292,7 +372,16 @@ impl Bus for DriveBus<'_> {
         match addr {
             0x0000..=0x0FFF => self.ram[(addr as usize) & 0x07FF] = value,
             0x1800..=0x1BFF => self.via1.write((addr & 0x0F) as u8, value),
-            0x1C00..=0x1FFF => self.via2.write((addr & 0x0F) as u8, value),
+            0x1C00..=0x1FFF => {
+                let reg = (addr & 0x0F) as u8;
+                self.via2.write(reg, value);
+                if reg == 0x01
+                    && self.via2.pcr() & 0xE0 == 0xC0
+                    && self.via2.ddr_a() == 0xFF
+                {
+                    *self.write_latch = Some(value);
+                }
+            }
             _ => {}
         }
     }
@@ -314,6 +403,36 @@ mod tests {
         let mut drive = Drive::new(test_rom());
         drive.reset();
         assert_eq!(drive.pc(), 0xC000);
+    }
+
+    fn drive_with_disk() -> Drive {
+        let mut drive = Drive::new(test_rom());
+        drive.insert(D64::from_bytes(&vec![0u8; 174_848]).unwrap());
+        drive.reset();
+        drive
+    }
+
+    #[test]
+    fn drive_keeps_image_and_commits() {
+        let mut drive = drive_with_disk();
+        assert!(drive.image().is_some());
+        assert_eq!(drive.commit().unwrap(), 0);
+    }
+
+    #[test]
+    fn write_mode_latches_byte_and_marks_dirty() {
+        let mut drive = drive_with_disk();
+        drive.via2.write(0x0C, 0xC0); // CB2 manual low: write
+        drive.via2.write(0x03, 0xFF); // PA outputs
+        drive.via2.write(0x02, 0x04); // PB2 motor output
+        drive.via2.write(0x00, 0x04); // motor on
+        drive.write(0x1C01, 0xAA);
+        assert_eq!(drive.write_latch, Some(0xAA));
+
+        for _ in 0..20 {
+            drive.tick();
+        }
+        assert!(drive.dirty[17], "дорожка 18 должна стать dirty");
     }
 
     #[test]

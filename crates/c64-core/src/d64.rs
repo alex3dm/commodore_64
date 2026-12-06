@@ -16,6 +16,7 @@ pub struct DirectoryEntry {
     pub blocks: u16,
 }
 
+#[derive(Clone)]
 pub struct D64 {
     bytes: Vec<u8>,
     tracks: u8,

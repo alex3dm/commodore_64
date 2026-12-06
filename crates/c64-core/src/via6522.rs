@@ -200,6 +200,10 @@ impl Via6522 {
         self.orb & self.ddrb
     }
 
+    pub fn ddr_a(&self) -> u8 {
+        self.ddra
+    }
+
     pub fn ddr_b(&self) -> u8 {
         self.ddrb
     }
