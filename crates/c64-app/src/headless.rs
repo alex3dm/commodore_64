@@ -60,6 +60,10 @@ pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
         write_dump(dir, &system, config.trace.is_some())?;
     }
 
+    if let Some(path) = &config.save_disk {
+        crate::flush_disk(&mut system, path).map_err(io::Error::other)?;
+    }
+
     Ok(())
 }
 
@@ -157,6 +161,7 @@ mod tests {
             trace: None,
             monitor: false,
             disk: None,
+            save_disk: None,
         };
 
         run_headless(config, system).unwrap();
@@ -188,6 +193,7 @@ mod tests {
             trace: Some(32),
             monitor: false,
             disk: None,
+            save_disk: None,
         };
 
         run_headless(config, system).unwrap();
@@ -225,6 +231,7 @@ mod tests {
             trace: None,
             monitor: false,
             disk: None,
+            save_disk: None,
         };
 
         run_headless(config, system).unwrap();

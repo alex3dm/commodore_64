@@ -10,7 +10,7 @@ pub enum Action {
     Quit,
 }
 
-pub fn run(mut system: System) -> io::Result<()> {
+pub fn run(system: &mut System) -> io::Result<()> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
@@ -24,7 +24,7 @@ pub fn run(mut system: System) -> io::Result<()> {
         if input.read_line(&mut line)? == 0 {
             break;
         }
-        if execute(&mut system, line.trim(), &mut output)? == Action::Quit {
+        if execute(system, line.trim(), &mut output)? == Action::Quit {
             break;
         }
     }

@@ -86,6 +86,16 @@ impl App {
         }
     }
 
+    fn finish(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(path) = &self.config.save_disk {
+            if let Err(error) = crate::flush_disk(&mut self.system, path) {
+                self.fail(event_loop, error);
+                return;
+            }
+        }
+        event_loop.exit();
+    }
+
     fn run_frame(&mut self) {
         self.system.run_frame();
         // Звук забираем всегда: иначе внутренняя очередь SID растёт.
@@ -162,14 +172,14 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.finish(event_loop),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.shift = modifiers.state().contains(ModifiersState::SHIFT);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.logical_key == Key::Named(NamedKey::Escape) {
                     if event.state == ElementState::Pressed {
-                        event_loop.exit();
+                        self.finish(event_loop);
                     }
                     return;
                 }

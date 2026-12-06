@@ -21,6 +21,7 @@ pub struct CliConfig {
     pub trace: Option<usize>,
     pub monitor: bool,
     pub disk: Option<PathBuf>,
+    pub save_disk: Option<PathBuf>,
 }
 
 /// Ошибка разбора аргументов.
@@ -83,6 +84,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         trace: None,
         monitor: false,
         disk: None,
+        save_disk: None,
     };
 
     let mut args = args.into_iter();
@@ -97,6 +99,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--disk".into()))?;
                 config.disk = Some(PathBuf::from(value));
+            }
+            "--save-disk" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--save-disk".into()))?;
+                config.save_disk = Some(PathBuf::from(value));
             }
             "--cart" => {
                 let value = args
@@ -210,6 +218,13 @@ mod tests {
         assert_eq!(cfg.trace, None);
         assert!(!cfg.monitor);
         assert_eq!(cfg.disk, None);
+        assert_eq!(cfg.save_disk, None);
+    }
+
+    #[test]
+    fn save_disk_path_is_parsed() {
+        let cfg = parse_args([String::from("--save-disk"), String::from("work.d64")]).unwrap();
+        assert_eq!(cfg.save_disk, Some(PathBuf::from("work.d64")));
     }
 
     #[test]
