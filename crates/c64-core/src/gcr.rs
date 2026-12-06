@@ -1,6 +1,6 @@
 //! GCR-кодирование дорожек 1541.
 
-use crate::d64::D64;
+use crate::d64::{D64, D64Error};
 
 const GCR: [u8; 16] = [
     0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17, 0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D,
@@ -70,6 +70,136 @@ fn track_len(track: u8) -> usize {
     }
 }
 
+/// Разбирает записанную GCR-дорожку и возвращает валидные секторы.
+///
+/// Стандартная раскладка 1541: 5 sync-байт, 10 байт заголовка, 9 байт
+/// gap, 5 sync, 325 байт data-блока, 8 байт gap. Сканируем по байтам,
+/// потому что синхронизация в GCR-потоке выровнена по байту.
+pub fn decode_track(stream: &[u8], track: u8) -> Vec<(u8, [u8; 256])> {
+    let mut sectors = Vec::new();
+    let mut position = 0;
+
+    while let Some(sync) = find_sync_bytes(stream, position) {
+        let header_start = sync + 5;
+        let mut header = BitReader::at(stream, header_start * 8);
+        let Some(marker) = header.read_gcr_byte() else {
+            break;
+        };
+        let Some(checksum) = header.read_gcr_byte() else {
+            break;
+        };
+        let Some(sector) = header.read_gcr_byte() else {
+            break;
+        };
+        let Some(header_track) = header.read_gcr_byte() else {
+            break;
+        };
+        let Some(id2) = header.read_gcr_byte() else {
+            break;
+        };
+        let Some(id1) = header.read_gcr_byte() else {
+            break;
+        };
+        let _ = header.read_gcr_byte();
+        let _ = header.read_gcr_byte();
+
+        let Some(data_sync) = find_sync_bytes(stream, header_start + 10 + 9) else {
+            break;
+        };
+        let data_start = data_sync + 5;
+        let mut data_reader = BitReader::at(stream, data_start * 8);
+        let valid_header = marker == 0x08
+            && header_track == track
+            && sector ^ track ^ id2 ^ id1 == checksum;
+        let Some(data_marker) = data_reader.read_gcr_byte() else {
+            break;
+        };
+        let mut data = [0u8; 256];
+        let mut data_checksum = 0u8;
+        let mut valid_data = true;
+        for byte in &mut data {
+            let Some(value) = data_reader.read_gcr_byte() else {
+                valid_data = false;
+                break;
+            };
+            *byte = value;
+            data_checksum ^= value;
+        }
+        if !valid_data {
+            break;
+        }
+        let Some(checksum) = data_reader.read_gcr_byte() else {
+            break;
+        };
+        let _ = data_reader.read_gcr_byte();
+        let _ = data_reader.read_gcr_byte();
+
+        if valid_header && data_marker == 0x07 && checksum == data_checksum {
+            sectors.push((sector, data));
+        }
+        // 325 байт data-блока и 8 байт gap.
+        position = data_start + 325 + 8;
+    }
+
+    sectors
+}
+
+fn find_sync_bytes(stream: &[u8], from: usize) -> Option<usize> {
+    if from + 5 > stream.len() {
+        return None;
+    }
+    (from..=stream.len() - 5).find(|&index| stream[index..index + 5] == [0xFF; 5])
+}
+
+pub fn commit_track(
+    d64: &mut D64,
+    stream: &[u8],
+    track: u8,
+) -> Result<usize, D64Error> {
+    let sectors = decode_track(stream, track);
+    let mut count = 0;
+    for (sector, data) in sectors {
+        d64.write_sector(track, sector, &data)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn at(data: &'a [u8], bit: usize) -> Self {
+        Self { data, bit }
+    }
+
+    fn read_bit(&mut self) -> Option<bool> {
+        if self.bit >= self.data.len() * 8 {
+            return None;
+        }
+        let value = (self.data[self.bit / 8] >> (7 - (self.bit % 8))) & 1 != 0;
+        self.bit += 1;
+        Some(value)
+    }
+
+    fn read_bits(&mut self, count: u8) -> Option<u8> {
+        let mut value = 0u8;
+        for _ in 0..count {
+            value = (value << 1) | self.read_bit()? as u8;
+        }
+        Some(value)
+    }
+
+    fn read_gcr_byte(&mut self) -> Option<u8> {
+        let high = gcr_decode_byte(self.read_bits(5)?)?;
+        let low = gcr_decode_byte(self.read_bits(5)?)?;
+        Some((high << 4) | low)
+    }
+
+}
+
 struct BitWriter {
     bytes: Vec<u8>,
     current: u8,
@@ -132,5 +262,31 @@ mod tests {
         let track = encode_track(&empty_d64(), 18, 0x41, 0x42);
         assert!(track.windows(5).any(|window| window == [0xFF; 5]));
         assert!(track.windows(4).any(|window| window == [0xFF; 4]));
+    }
+
+    #[test]
+    fn gcr_round_trip_returns_same_sectors() {
+        let mut disk = empty_d64();
+        let data = [0x5Au8; 256];
+        disk.write_sector(1, 0, &data).unwrap();
+        let stream = encode_track(&disk, 1, 0x41, 0x42);
+        eprintln!("bytes 350..380: {:02X?}", &stream[350..380]);
+        let sectors = decode_track(&stream, 1);
+        assert_eq!(sectors.len(), 21);
+        let first = sectors.iter().find(|(sector, _)| *sector == 0).unwrap();
+        assert_eq!(first.1, data);
+    }
+
+    #[test]
+    fn commit_track_restores_sector_data() {
+        let mut disk = empty_d64();
+        let data = [0x33u8; 256];
+        disk.write_sector(1, 1, &data).unwrap();
+        let stream = encode_track(&disk, 1, 0x41, 0x42);
+        disk.write_sector(1, 1, &[0u8; 256]).unwrap();
+
+        let count = commit_track(&mut disk, &stream, 1).unwrap();
+        assert_eq!(count, 21);
+        assert_eq!(disk.sector(1, 1), Some(&data));
     }
 }
