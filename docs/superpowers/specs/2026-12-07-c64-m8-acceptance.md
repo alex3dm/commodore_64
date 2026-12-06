@@ -8,7 +8,7 @@
 - Headless-проба `crates/c64-core/tests/game_probe.rs` (untracked, не входит
   в suite): `LOAD"*",8,1`, ожидание `READY.`, `RUN`, затем N кадров.
   Запуск:
-  `GAME_D64=... PROBE_FRAMES=12000 RUN_FRAMES=3000 cargo test --release -p c64-core --test game_probe -- --nocapture`.
+  `GAME_D64=... PROBE_FRAMES=12000 RUN_FRAMES=3000 cargo test --release -p c64-core --test game_probe -- --ignored --nocapture`.
 - Эталон для загрузчиков — VICE 3.10 (`x64sc`): Elite доходит до титульного
   экрана и в VICE, и в эмуляторе; RAM после декомпрессии совпадает.
 - Headless-проверка подтверждает только загрузку и первый экран. Музыка,
