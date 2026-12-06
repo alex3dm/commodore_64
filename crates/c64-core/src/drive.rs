@@ -184,7 +184,14 @@ impl Drive {
         let mut total = 0;
         for index in 0..35 {
             if self.dirty[index] {
-                total += commit_track(image, &disk.tracks[index], (index + 1) as u8)?;
+                let count = commit_track(image, &disk.tracks[index], (index + 1) as u8)?;
+                if count == 0 {
+                    return Err(D64Error::Invalid(format!(
+                        "дорожка {} не содержит валидных секторов",
+                        index + 1
+                    )));
+                }
+                total += count;
                 self.dirty[index] = false;
             }
         }
@@ -445,6 +452,15 @@ mod tests {
     }
 
     #[test]
+    fn commit_rejects_undecodable_dirty_track() {
+        let mut drive = drive_with_disk();
+        drive.disk.as_mut().unwrap().tracks[0].fill(0);
+        drive.dirty[0] = true;
+        assert!(drive.commit().is_err(), "пустая дорожка — это ошибка");
+        assert!(drive.dirty[0], "dirty не должен сбрасываться при ошибке");
+    }
+
+    #[test]
     fn write_mode_latches_byte_and_marks_dirty() {
         let mut drive = drive_with_disk();
         drive.via2.write(0x0C, 0xC0); // CB2 manual low: write
@@ -457,10 +473,23 @@ mod tests {
         drive.write(0x1C01, 0xAA);
         assert_eq!(drive.write_latch, Some(0xAA));
 
-        for _ in 0..20 {
+        for _ in 0..30 {
             drive.tick();
         }
         assert!(drive.dirty[17], "дорожка 18 должна стать dirty");
+        assert_eq!(
+            drive.disk.as_ref().unwrap().tracks[17][0],
+            0xAA,
+            "первый байт должен быть записан"
+        );
+        for _ in 0..30 {
+            drive.tick();
+        }
+        assert_eq!(
+            drive.disk.as_ref().unwrap().tracks[17][1],
+            0xAA,
+            "последний байт должен повторяться сдвиговым регистром"
+        );
     }
 
     #[test]

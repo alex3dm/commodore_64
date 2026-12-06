@@ -75,78 +75,86 @@ fn track_len(track: u8) -> usize {
 /// Стандартная раскладка 1541: 5 sync-байт, 10 байт заголовка, 9 байт
 /// gap, 5 sync, 325 байт data-блока, 8 байт gap. Сканируем по байтам,
 /// потому что синхронизация в GCR-потоке выровнена по байту.
+///
+/// Дорожка круглая: блок может пересекать границу массива. Поэтому
+/// сканируем удвоенный буфер (начало дублируется) и останавливаемся,
+/// когда sync снова попадает в дубликат. Битые блоки пропускаем, а не
+/// прекращаем разбор всей дорожки.
 pub fn decode_track(stream: &[u8], track: u8) -> Vec<(u8, [u8; 256])> {
     let mut sectors = Vec::new();
+    let mut seen = [false; 24];
+    let prefix = 512.min(stream.len());
+    let mut circular = Vec::with_capacity(stream.len() + prefix);
+    circular.extend_from_slice(stream);
+    circular.extend_from_slice(&stream[..prefix]);
+
     let mut position = 0;
-
-    while let Some(sync) = find_sync_bytes(stream, position) {
-        // Синхропоследовательность может быть длиннее стандартных 5
-        // байт: DOS при записи добавляет к ним ведущие $FF из буфера.
-        // Пропускаем весь непрерывный ряд $FF, а не ровно 5 байт.
-        let header_start = skip_sync_bytes(stream, sync);
-        let mut header = BitReader::at(stream, header_start * 8);
-        let Some(marker) = header.read_gcr_byte() else {
-            break;
-        };
-        let Some(checksum) = header.read_gcr_byte() else {
-            break;
-        };
-        let Some(sector) = header.read_gcr_byte() else {
-            break;
-        };
-        let Some(header_track) = header.read_gcr_byte() else {
-            break;
-        };
-        let Some(id2) = header.read_gcr_byte() else {
-            break;
-        };
-        let Some(id1) = header.read_gcr_byte() else {
-            break;
-        };
-        let _ = header.read_gcr_byte();
-        let _ = header.read_gcr_byte();
-
-        let Some(data_sync) = find_sync_bytes(stream, header_start + 10 + 9) else {
-            break;
-        };
-        let data_start = skip_sync_bytes(stream, data_sync);
-        let mut data_reader = BitReader::at(stream, data_start * 8);
-        let valid_header = marker == 0x08
-            && header_track == track
-            && sector ^ track ^ id2 ^ id1 == checksum;
-        let Some(data_marker) = data_reader.read_gcr_byte() else {
-            break;
-        };
-        let mut data = [0u8; 256];
-        let mut data_checksum = 0u8;
-        let mut valid_data = true;
-        for byte in &mut data {
-            let Some(value) = data_reader.read_gcr_byte() else {
-                valid_data = false;
-                break;
-            };
-            *byte = value;
-            data_checksum ^= value;
-        }
-        if !valid_data {
+    while let Some(sync) = find_sync_bytes(&circular, position) {
+        if sync >= stream.len() {
             break;
         }
-        let Some(checksum) = data_reader.read_gcr_byte() else {
-            break;
-        };
-        let _ = data_reader.read_gcr_byte();
-        let _ = data_reader.read_gcr_byte();
-
-        if valid_header && data_marker == 0x07 && checksum == data_checksum {
-            sectors.push((sector, data));
+        if let Some((sector, data, next)) = decode_block(&circular, sync, track) {
+            let index = sector as usize;
+            if index < seen.len() && !seen[index] {
+                seen[index] = true;
+                sectors.push((sector, data));
+            }
+            position = next;
+        } else {
+            // Ложный sync или битый блок: идём дальше по одному байту.
+            position = sync + 1;
         }
-        // 325 байт data-блока и 8 байт gap. Считаем от начала
-        // 5-байтовой синхропоследовательности: лишние $FF перед
-        // маркером не сдвигают следующий заголовок на дорожке.
-        position = data_sync + 5 + 325 + 8;
     }
 
     sectors
+}
+
+fn decode_block(stream: &[u8], sync: usize, track: u8) -> Option<(u8, [u8; 256], usize)> {
+    // Синхропоследовательность может быть длиннее стандартных 5
+    // байт: DOS при записи добавляет к ним ведущие $FF из буфера.
+    let header_start = skip_sync_bytes(stream, sync);
+    let mut header = BitReader::at(stream, header_start * 8);
+    let marker = header.read_gcr_byte()?;
+    let header_checksum = header.read_gcr_byte()?;
+    let sector = header.read_gcr_byte()?;
+    let header_track = header.read_gcr_byte()?;
+    let id2 = header.read_gcr_byte()?;
+    let id1 = header.read_gcr_byte()?;
+    let _ = header.read_gcr_byte();
+    let _ = header.read_gcr_byte();
+
+    if marker != 0x08
+        || header_track != track
+        || sector ^ track ^ id2 ^ id1 != header_checksum
+        || sector as usize >= D64::sectors_on_track(track)
+    {
+        return None;
+    }
+
+    let data_sync = find_sync_bytes(stream, header_start + 10 + 9)?;
+    let data_start = skip_sync_bytes(stream, data_sync);
+    let mut data_reader = BitReader::at(stream, data_start * 8);
+    let data_marker = data_reader.read_gcr_byte()?;
+    let mut data = [0u8; 256];
+    let mut data_checksum = 0u8;
+    for byte in &mut data {
+        *byte = data_reader.read_gcr_byte()?;
+        data_checksum ^= *byte;
+    }
+    let checksum = data_reader.read_gcr_byte()?;
+    // Хвостовые байты не входят в контрольную сумму; DOS может
+    // оставить там не-GCR значения. Их чтение не должно рушить блок.
+    let _ = data_reader.read_gcr_byte();
+    let _ = data_reader.read_gcr_byte();
+
+    if data_marker != 0x07 || checksum != data_checksum {
+        return None;
+    }
+
+    // 325 байт data-блока и 8 байт gap. Считаем от начала
+    // 5-байтовой синхропоследовательности: лишние $FF перед
+    // маркером не сдвигают следующий заголовок на дорожке.
+    Some((sector, data, data_sync + 5 + 325 + 8))
 }
 
 fn find_sync_bytes(stream: &[u8], from: usize) -> Option<usize> {
@@ -282,7 +290,6 @@ mod tests {
         let data = [0x5Au8; 256];
         disk.write_sector(1, 0, &data).unwrap();
         let stream = encode_track(&disk, 1, 0x41, 0x42);
-        eprintln!("bytes 350..380: {:02X?}", &stream[350..380]);
         let sectors = decode_track(&stream, 1);
         assert_eq!(sectors.len(), 21);
         let first = sectors.iter().find(|(sector, _)| *sector == 0).unwrap();
@@ -309,6 +316,57 @@ mod tests {
     }
 
     #[test]
+    fn gcr_decoder_handles_wrapped_track() {
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let stream = encode_track(&disk, 1, 0x41, 0x42);
+        for shift in [1usize, 50, 100, 1000] {
+            let mut rotated = Vec::with_capacity(stream.len());
+            rotated.extend_from_slice(&stream[shift..]);
+            rotated.extend_from_slice(&stream[..shift]);
+            let sectors = decode_track(&rotated, 1);
+            assert_eq!(sectors.len(), 21, "сдвиг {shift}");
+            for (sector, data) in sectors {
+                assert_eq!(data, [sector; 256], "сдвиг {shift}, сектор {sector}");
+            }
+        }
+    }
+
+    #[test]
+    fn gcr_decoder_skips_false_sync() {
+        let stream = encode_track(&empty_d64(), 1, 0x41, 0x42);
+        let mut with_false_sync = vec![0xFF; 5];
+        with_false_sync.extend_from_slice(&stream);
+        let sectors = decode_track(&with_false_sync, 1);
+        assert_eq!(sectors.len(), 21);
+    }
+
+    #[test]
+    fn gcr_decoder_skips_bad_data_checksum() {
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let mut stream = encode_track(&disk, 1, 0x41, 0x42);
+        // Байт 40 — в data-блоке сектора 0 (данные начинаются с 30).
+        stream[40] ^= 0x01;
+
+        let sectors = decode_track(&stream, 1);
+        assert_eq!(sectors.len(), 20);
+        assert!(!sectors.iter().any(|(sector, _)| *sector == 0));
+        assert!(sectors.iter().any(|(sector, _)| *sector == 1));
+    }
+
+    #[test]
+    fn gcr_decoder_handles_truncated_stream() {
+        let stream = encode_track(&empty_d64(), 1, 0x41, 0x42);
+        let sectors = decode_track(&stream[..200], 1);
+        assert!(sectors.len() < 21);
+    }
+
+    #[test]
     fn commit_track_restores_sector_data() {
         let mut disk = empty_d64();
         let data = [0x33u8; 256];
@@ -319,5 +377,22 @@ mod tests {
         let count = commit_track(&mut disk, &stream, 1).unwrap();
         assert_eq!(count, 21);
         assert_eq!(disk.sector(1, 1), Some(&data));
+    }
+
+    #[test]
+    fn commit_track_leaves_bad_sector_unchanged() {
+        let mut disk = empty_d64();
+        disk.write_sector(1, 0, &[0xAA; 256]).unwrap();
+
+        let mut written = disk.clone();
+        written.write_sector(1, 0, &[0x11; 256]).unwrap();
+        written.write_sector(1, 1, &[0x55; 256]).unwrap();
+        let mut stream = encode_track(&written, 1, 0x41, 0x42);
+        stream[40] ^= 0x01; // портим data-блок сектора 0
+
+        let count = commit_track(&mut disk, &stream, 1).unwrap();
+        assert_eq!(count, 20);
+        assert_eq!(disk.sector(1, 0), Some(&[0xAA; 256]));
+        assert_eq!(disk.sector(1, 1), Some(&[0x55; 256]));
     }
 }

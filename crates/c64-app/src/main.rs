@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE] [--dump-dir DIR] [--trace N] [--monitor]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE] [--save-disk FILE] [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
@@ -61,6 +61,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         config.save_disk = Some(work_path);
+    } else if let Some(path) = &config.save_disk {
+        let disk = match prepare_blank_disk(path) {
+            Ok(disk) => disk,
+            Err(error) => {
+                eprintln!("диск: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        if let Err(error) = system.attach_drive(disk) {
+            eprintln!("диск: {error}");
+            return ExitCode::from(2);
+        }
     }
     if config.demo_tune {
         // Даём KERNAL дойти до READY, чтобы за демо-музыкой был знакомый экран.
@@ -116,10 +128,10 @@ pub(crate) fn prepare_work_disk(
             .map_or_else(|| "disk".into(), |stem| stem.to_string_lossy());
         PathBuf::from("saves").join(format!("{stem}.d64"))
     });
-    if work == source {
+    if same_file(source, &work) {
         return Err("рабочая копия совпадает с исходным образом".into());
     }
-    if let Some(parent) = work.parent() {
+    if let Some(parent) = work.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("не удалось создать {}: {error}", parent.display()))?;
     }
@@ -127,8 +139,81 @@ pub(crate) fn prepare_work_disk(
         std::fs::copy(source, &work)
             .map_err(|error| format!("не удалось скопировать {}: {error}", source.display()))?;
     }
+    make_writable(&work)?;
     let disk = D64::from_file(&work).map_err(|error| error.to_string())?;
     Ok((work, disk))
+}
+
+/// Создаёт пустой рабочий диск, если файла ещё нет, иначе переиспользует
+/// существующий. Так `--save-disk` работает и без `--disk`.
+pub(crate) fn prepare_blank_disk(path: &Path) -> Result<D64, String> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("не удалось создать {}: {error}", parent.display()))?;
+    }
+    if path.exists() {
+        return D64::from_file(path).map_err(|error| error.to_string());
+    }
+    let disk = D64::blank(b"BLANK           ", b'0', b'0');
+    disk.write_file(path).map_err(|error| error.to_string())?;
+    Ok(disk)
+}
+
+/// Сравнивает файлы по идентичности, а не по строке пути: ловит `./`,
+/// симлинки, хардлинки и различия регистра на нечувствительной ФС.
+fn same_file(left: &Path, right: &Path) -> bool {
+    if let (Ok(left_meta), Ok(right_meta)) =
+        (std::fs::metadata(left), std::fs::metadata(right))
+    {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            return left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino();
+        }
+        #[cfg(not(unix))]
+        {
+            return std::fs::canonicalize(left).ok() == std::fs::canonicalize(right).ok();
+        }
+    }
+    canonical_path(left) == canonical_path(right)
+}
+
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = std::fs::canonicalize(parent).ok()?;
+    Some(parent.join(path.file_name()?))
+}
+
+/// Рабочая копия должна быть записываемой, даже если исходник был
+/// доступен только на чтение: `fs::copy` копирует и права.
+fn make_writable(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("не удалось прочитать права {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode();
+        if mode & 0o200 == 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200))
+                .map_err(|error| {
+                    format!("не удалось сделать {} записываемым: {error}", path.display())
+                })?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mut permissions = metadata.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions).map_err(|error| {
+                format!("не удалось сделать {} записываемым: {error}", path.display())
+            })?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn flush_disk(system: &mut System, path: &Path) -> Result<(), String> {
@@ -166,6 +251,88 @@ mod tests {
 
         assert_eq!(std::fs::read(&source).unwrap(), before);
         assert_ne!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn working_copy_rejects_path_aliases() {
+        let dir = std::env::temp_dir().join(format!("c64_alias_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.d64");
+        std::fs::write(&source, D64::blank(b"SOURCE          ", b'A', b'B').to_bytes())
+            .unwrap();
+
+        let dotted = dir.join(".").join("source.d64");
+        assert!(
+            prepare_work_disk(&source, Some(&dotted)).is_err(),
+            "путь с ./ не должен считаться отдельным файлом"
+        );
+
+        #[cfg(unix)]
+        {
+            let symlink = dir.join("symlink.d64");
+            std::os::unix::fs::symlink(&source, &symlink).unwrap();
+            assert!(
+                prepare_work_disk(&source, Some(&symlink)).is_err(),
+                "симлинк на исходник не должен приниматься"
+            );
+
+            let hardlink = dir.join("hardlink.d64");
+            std::fs::hard_link(&source, &hardlink).unwrap();
+            assert!(
+                prepare_work_disk(&source, Some(&hardlink)).is_err(),
+                "хардлинк на исходник не должен приниматься"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_source_gets_writable_work_copy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("c64_readonly_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.d64");
+        std::fs::write(&source, D64::blank(b"SOURCE          ", b'A', b'B').to_bytes())
+            .unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let work = dir.join("work.d64");
+        let (path, mut disk) = prepare_work_disk(&source, Some(&work)).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_ne!(mode & 0o200, 0, "рабочая копия должна быть записываемой");
+        disk.write_sector(1, 0, &[0x42; 256]).unwrap();
+        disk.write_file(&path).unwrap();
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_disk_without_source_creates_blank() {
+        let dir = std::env::temp_dir().join(format!("c64_blank_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("blank.d64");
+
+        let disk = prepare_blank_disk(&path).unwrap();
+        assert!(path.exists(), "пустой D64 должен быть создан сразу");
+        assert!(disk.directory().is_empty());
+
+        let mut changed = D64::from_file(&path).unwrap();
+        changed.write_sector(1, 0, &[0x42; 256]).unwrap();
+        changed.write_file(&path).unwrap();
+        let reused = prepare_blank_disk(&path).unwrap();
+        assert_eq!(
+            reused.sector(1, 0),
+            Some(&[0x42; 256]),
+            "существующий рабочий диск не должен затираться"
+        );
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

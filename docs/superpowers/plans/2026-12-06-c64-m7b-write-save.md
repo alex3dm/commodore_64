@@ -90,8 +90,10 @@ Expected: FAIL — нет методов.
 - `to_bytes`: клон `bytes`; `write_file`: `std::fs::write`.
 - `blank`: 174848 нулей; BAM 18/0:
   - link 18/1, DOS version 0x41;
-  - имя 16 байт (0xA0 pad), ID в 0xA2/0xA3, DOS type 0x41;
-  - BAM entries для 1..35: свободные секторы (кроме 18/0 и 18/1); bitmap 3 байта; count;
+  - имя 16 байт (0xA0 pad), ID в 0xA2/0xA3, 0xA0 в 0xA0/0xA1/0xA4/0xA7..0xAA,
+    DOS type "2A" в 0xA5/0xA6;
+  - BAM entries для 1..35: свободные секторы (кроме 18/0 и 18/1); bitmap 3 байта,
+    несуществующие секторы — нули; count = число единичных битов;
   - каталог 18/1: link 0/0xFF, entries нули.
 - `validate` для blank проходит.
 

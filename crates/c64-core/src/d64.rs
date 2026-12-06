@@ -2,9 +2,13 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const D64_SIZE: usize = 174_848;
 const D64_SIZE_40: usize = 196_608;
+
+/// Счётчик для уникальных имён временных файлов при атомарной записи.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Одна запись каталога.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,11 +123,47 @@ impl D64 {
         self.bytes.clone()
     }
 
+    /// Атомарно записывает образ: сначала во временный файл рядом,
+    /// затем rename поверх целевого. При сбое старый D64 остаётся цел.
     pub fn write_file(&self, path: &Path) -> Result<(), D64Error> {
-        std::fs::write(path, &self.bytes).map_err(|source| D64Error::Write {
-            path: path.to_path_buf(),
-            source,
-        })
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| D64Error::Invalid("у пути нет имени файла".into()))?;
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_name = format!(
+            ".{}.{}.{}.tmp",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            counter
+        );
+        let temp = path.with_file_name(temp_name);
+
+        let result = (|| {
+            std::fs::write(&temp, &self.bytes).map_err(|source| D64Error::Write {
+                path: temp.clone(),
+                source,
+            })?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&temp)
+                .map_err(|source| D64Error::Write {
+                    path: temp.clone(),
+                    source,
+                })?;
+            file.sync_all().map_err(|source| D64Error::Write {
+                path: temp.clone(),
+                source,
+            })?;
+            std::fs::rename(&temp, path).map_err(|source| D64Error::Write {
+                path: path.to_path_buf(),
+                source,
+            })
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
     }
 
     /// Пустой отформатированный 35-дорожечный диск.
@@ -133,10 +173,23 @@ impl D64 {
         bytes[bam] = 18;
         bytes[bam + 1] = 1;
         bytes[bam + 2] = 0x41; // DOS version
-        bytes[bam + 0x90..bam + 0xA0].copy_from_slice(name);
+        let mut disk_name = *name;
+        for byte in disk_name.iter_mut().rev() {
+            if *byte == b' ' {
+                *byte = 0xA0;
+            } else {
+                break;
+            }
+        }
+        bytes[bam + 0x90..bam + 0xA0].copy_from_slice(&disk_name);
+        bytes[bam + 0xA0] = 0xA0;
+        bytes[bam + 0xA1] = 0xA0;
         bytes[bam + 0xA2] = id1;
         bytes[bam + 0xA3] = id2;
-        bytes[bam + 0xA5] = 0x41; // DOS type "A"
+        bytes[bam + 0xA4] = 0xA0;
+        bytes[bam + 0xA5] = b'2';
+        bytes[bam + 0xA6] = b'A';
+        bytes[bam + 0xA7..bam + 0xAB].fill(0xA0);
 
         for track in 1..=35u8 {
             let entry = bam + 4 + (track as usize - 1) * 4;
@@ -361,6 +414,34 @@ mod tests {
         assert_eq!(disk.sector(18, 0).unwrap()[1], 1);
         assert_eq!(disk.sector(18, 0).unwrap()[0xA2], b'A');
         assert_eq!(disk.sector(18, 0).unwrap()[0xA3], b'B');
+        assert_eq!(&disk.sector(18, 0).unwrap()[0xA5..0xA7], b"2A");
+        assert_eq!(disk.sector(18, 0).unwrap()[0xA0], 0xA0);
+    }
+
+    #[test]
+    fn write_file_replaces_existing_atomically() {
+        let dir = std::env::temp_dir().join(format!("c64_d64_atomic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("disk.d64");
+
+        let first = D64::blank(b"FIRST           ", b'A', b'B');
+        first.write_file(&path).unwrap();
+        let mut second = first.clone();
+        second.write_sector(1, 0, &[0x42; 256]).unwrap();
+        second.write_file(&path).unwrap();
+
+        let read = D64::from_file(&path).unwrap();
+        assert_eq!(read.sector(1, 0), Some(&[0x42; 256]));
+        let temp_left = std::fs::read_dir(&dir).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        });
+        assert!(!temp_left, "временный файл должен быть удалён");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
