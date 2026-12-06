@@ -80,7 +80,9 @@ impl Drive {
             .map(|track| encode_track(&disk, track, id1, id2))
             .collect();
         self.disk = Some(Disk { tracks });
-        self.half_track = 36;
+        // Головка, фаза шагового двигателя и мотор принадлежат
+        // дисководу, а не носителю: смена диска не должна сбивать
+        // текущую дорожку, которую помнит DOS.
         self.bit_position = 0;
         self.bit_accumulator = 0;
         self.sync = false;
@@ -472,6 +474,35 @@ mod tests {
             "частичная дорожка не должна молча коммититься"
         );
         assert!(drive.dirty[0], "dirty не должен сбрасываться при ошибке");
+    }
+
+    #[test]
+    fn insert_preserves_head_position() {
+        let mut drive = drive_with_disk();
+        drive.write(0x1C02, 0x03); // PB0/PB1 — выходы
+        drive.write(0x1C00, 0x03); // фаза 3
+        drive.tick();
+        assert_eq!(drive.head_track(), 19);
+
+        drive.insert(D64::from_bytes(&vec![0u8; 174_848]).unwrap());
+        assert_eq!(drive.head_track(), 19, "смена диска не двигает головку");
+    }
+
+    #[test]
+    fn insert_discards_in_flight_write() {
+        let mut drive = drive_with_disk();
+        drive.via2.write(0x0C, 0xC0);
+        drive.via2.write(0x03, 0xFF);
+        drive.via2.write(0x02, 0x04);
+        drive.via2.write(0x00, 0x04);
+        drive.tick();
+        drive.write(0x1C01, 0xAA);
+        assert!(drive.write_latch.is_some());
+
+        drive.insert(D64::from_bytes(&vec![0u8; 174_848]).unwrap());
+        assert!(drive.write_latch.is_none());
+        assert!(!drive.write_active);
+        assert!(drive.dirty.iter().all(|dirty| !dirty));
     }
 
     #[test]

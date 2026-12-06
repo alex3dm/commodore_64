@@ -340,6 +340,16 @@ impl System {
         Ok(())
     }
 
+    /// Заменяет носитель в подключённом дисководе, не сбрасывая его
+    /// CPU, RAM, головку и фазу шагового двигателя.
+    pub fn insert_disk(&mut self, disk: D64) -> Result<(), String> {
+        let Some(drive) = self.drive.as_mut() else {
+            return Err("дисковод не подключён".into());
+        };
+        drive.insert(disk);
+        Ok(())
+    }
+
     pub fn drive(&self) -> Option<&Drive> {
         self.drive.as_ref()
     }
