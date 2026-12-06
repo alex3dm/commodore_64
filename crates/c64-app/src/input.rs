@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use c64_core::joystick::{JoystickButton, JoystickPort};
 use c64_core::keyboard::{Key, Keyboard};
 use winit::keyboard::KeyCode;
 
@@ -125,6 +126,16 @@ impl KeyTracker {
         }
     }
 
+    /// Отпускает все клавиши, например при переключении режима ввода.
+    pub fn release_all(&mut self, keyboard: &mut Keyboard) {
+        for keys in self.held.drain().map(|(_, keys)| keys) {
+            for key in keys {
+                keyboard.set_key(*key, false);
+            }
+        }
+        self.counts.clear();
+    }
+
     pub fn release(&mut self, code: KeyCode, keyboard: &mut Keyboard) {
         let Some(keys) = self.held.remove(&code) else {
             return;
@@ -142,6 +153,24 @@ impl KeyTracker {
             }
         }
     }
+}
+
+/// Клавиши джойстика в режиме F12.
+pub fn joystick_button(code: KeyCode) -> Option<(JoystickPort, JoystickButton)> {
+    use KeyCode::*;
+    Some(match code {
+        ArrowUp => (JoystickPort::Two, JoystickButton::Up),
+        ArrowDown => (JoystickPort::Two, JoystickButton::Down),
+        ArrowLeft => (JoystickPort::Two, JoystickButton::Left),
+        ArrowRight => (JoystickPort::Two, JoystickButton::Right),
+        Space => (JoystickPort::Two, JoystickButton::Fire),
+        KeyW => (JoystickPort::One, JoystickButton::Up),
+        KeyA => (JoystickPort::One, JoystickButton::Left),
+        KeyS => (JoystickPort::One, JoystickButton::Down),
+        KeyD => (JoystickPort::One, JoystickButton::Right),
+        Tab => (JoystickPort::One, JoystickButton::Fire),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -180,6 +209,36 @@ mod tests {
     #[test]
     fn unknown_key_maps_to_nothing() {
         assert!(keys_for(KeyCode::Tab, false).is_empty());
+    }
+
+    #[test]
+    fn joystick_mapping_covers_both_ports() {
+        assert_eq!(
+            joystick_button(KeyCode::ArrowUp),
+            Some((JoystickPort::Two, JoystickButton::Up))
+        );
+        assert_eq!(
+            joystick_button(KeyCode::Space),
+            Some((JoystickPort::Two, JoystickButton::Fire))
+        );
+        assert_eq!(
+            joystick_button(KeyCode::KeyW),
+            Some((JoystickPort::One, JoystickButton::Up))
+        );
+        assert_eq!(
+            joystick_button(KeyCode::Tab),
+            Some((JoystickPort::One, JoystickButton::Fire))
+        );
+        assert_eq!(joystick_button(KeyCode::KeyQ), None);
+    }
+
+    #[test]
+    fn release_all_clears_held_keys() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+        tracker.press(KeyCode::KeyA, false, &mut keyboard);
+        tracker.release_all(&mut keyboard);
+        assert_eq!(keyboard.rows(0xFF), 0xFF);
     }
 
     #[test]

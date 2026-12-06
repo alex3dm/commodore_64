@@ -12,7 +12,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
-use winit::keyboard::{Key, ModifiersState, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::audio::AudioOutput;
@@ -46,6 +46,7 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
         error: None,
         shift: false,
         tracker: KeyTracker::new(),
+        joystick_mode: false,
         audio,
         audio_samples: Vec::new(),
     };
@@ -68,6 +69,7 @@ struct App {
     error: Option<String>,
     shift: bool,
     tracker: KeyTracker,
+    joystick_mode: bool,
     audio: Option<AudioOutput>,
     audio_samples: Vec<i16>,
 }
@@ -172,6 +174,23 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if code == KeyCode::F12 {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            self.joystick_mode = !self.joystick_mode;
+                            self.tracker.release_all(self.system.keyboard_mut());
+                            self.system.joystick_mut().reset();
+                        }
+                        return;
+                    }
+
+                    let pressed = event.state == ElementState::Pressed;
+                    if self.joystick_mode {
+                        if let Some((port, button)) = crate::input::joystick_button(code) {
+                            self.system.joystick_mut().set(port, button, pressed);
+                            return;
+                        }
+                    }
+
                     match event.state {
                         ElementState::Pressed => {
                             self.tracker
