@@ -13,6 +13,7 @@ mod window;
 use std::process::ExitCode;
 
 use c64_core::cart::Cart;
+use c64_core::d64::D64;
 use c64_core::roms::Roms;
 use c64_core::system::System;
 
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--dump-dir DIR] [--trace N] [--monitor]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE] [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
@@ -45,6 +46,20 @@ fn main() -> ExitCode {
     };
     let mut system = System::new_with_cart(roms, cart);
     system.sid_mut().set_model(config.sid_model);
+
+    if let Some(path) = &config.disk {
+        let disk = match D64::from_file(path) {
+            Ok(disk) => disk,
+            Err(error) => {
+                eprintln!("диск: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        if let Err(error) = system.attach_drive(disk) {
+            eprintln!("диск: {error}");
+            return ExitCode::from(2);
+        }
+    }
     if config.demo_tune {
         // Даём KERNAL дойти до READY, чтобы за демо-музыкой был знакомый экран.
         for _ in 0..250 {

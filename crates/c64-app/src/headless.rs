@@ -156,6 +156,7 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
+            disk: None,
         };
 
         run_headless(config, system).unwrap();
@@ -186,6 +187,7 @@ mod tests {
             dump_dir: Some(out.clone()),
             trace: Some(32),
             monitor: false,
+            disk: None,
         };
 
         run_headless(config, system).unwrap();
@@ -222,6 +224,7 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
+            disk: None,
         };
 
         run_headless(config, system).unwrap();

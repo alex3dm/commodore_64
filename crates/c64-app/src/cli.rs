@@ -20,6 +20,7 @@ pub struct CliConfig {
     pub dump_dir: Option<PathBuf>,
     pub trace: Option<usize>,
     pub monitor: bool,
+    pub disk: Option<PathBuf>,
 }
 
 /// Ошибка разбора аргументов.
@@ -81,6 +82,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         dump_dir: None,
         trace: None,
         monitor: false,
+        disk: None,
     };
 
     let mut args = args.into_iter();
@@ -90,6 +92,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
             "--demo-tune" => config.demo_tune = true,
             "--demo-cart" => config.demo_cart = true,
             "--monitor" => config.monitor = true,
+            "--disk" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--disk".into()))?;
+                config.disk = Some(PathBuf::from(value));
+            }
             "--cart" => {
                 let value = args
                     .next()
@@ -201,6 +209,13 @@ mod tests {
         assert_eq!(cfg.dump_dir, None);
         assert_eq!(cfg.trace, None);
         assert!(!cfg.monitor);
+        assert_eq!(cfg.disk, None);
+    }
+
+    #[test]
+    fn disk_path_is_parsed() {
+        let cfg = parse_args([String::from("--disk"), String::from("game.d64")]).unwrap();
+        assert_eq!(cfg.disk, Some(std::path::PathBuf::from("game.d64")));
     }
 
     #[test]
