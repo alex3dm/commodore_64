@@ -57,9 +57,9 @@ impl D64 {
             })?;
             for index in 0..8 {
                 let entry = &data[index * 32..index * 32 + 32];
-                // Удалённые файлы (тип DEL, младший ниббл 0) могут
+                // Стёртые/удалённые файлы (младший ниббл 0) могут
                 // ссылаться на 0/0; цепочку у них проверять нечего.
-                if entry[2] != 0 && entry[2] & 0x0F != 0 {
+                if entry[2] & 0x0F != 0 {
                     self.validate_chain(entry[3], entry[4])?;
                 }
             }
@@ -286,11 +286,9 @@ impl D64 {
                 let offset = index * 32;
                 let entry = &data[offset..offset + 32];
                 let file_type = entry[2];
-                if file_type == 0 {
-                    return entries;
-                }
                 if file_type & 0x0F == 0 {
-                    // Удалённый файл: KERNAL его не показывает и не грузит.
+                    // Стёртая запись ($00) или DEL ($80): KERNAL их не
+                    // загружает; host-список отдаёт только файлы.
                     continue;
                 }
                 entries.push(DirectoryEntry {
@@ -574,6 +572,23 @@ mod tests {
         assert!(D64::from_bytes(&bytes).is_err());
     }
 
+    fn set_entry(
+        bytes: &mut [u8],
+        index: usize,
+        file_type: u8,
+        track: u8,
+        sector: u8,
+        name: &[u8],
+    ) {
+        let dir = D64::track_offset(18) + 256;
+        let entry = dir + index * 32;
+        bytes[entry + 2] = file_type;
+        bytes[entry + 3] = track;
+        bytes[entry + 4] = sector;
+        bytes[entry + 5..entry + 5 + name.len()].copy_from_slice(name);
+        bytes[entry + 30] = 1;
+    }
+
     #[test]
     fn deleted_directory_entry_is_ignored() {
         let mut bytes = vec![0u8; D64_SIZE];
@@ -585,6 +600,47 @@ mod tests {
         bytes[dir + 4] = 0;
         let disk = D64::from_bytes(&bytes).unwrap();
         assert!(disk.directory().is_empty());
+    }
+
+    #[test]
+    fn directory_skips_scratch_and_del_holes() {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let dir = D64::track_offset(18) + 256;
+        bytes[dir] = 0;
+        bytes[dir + 1] = 0xFF;
+        set_entry(&mut bytes, 0, 0x82, 1, 0, b"FIRST");
+        set_entry(&mut bytes, 1, 0x00, 0, 0, b"SCRATCH");
+        set_entry(&mut bytes, 2, 0x82, 1, 1, b"SECOND");
+        set_entry(&mut bytes, 3, 0x80, 99, 0, b"DELETED");
+        set_entry(&mut bytes, 4, 0x82, 1, 2, b"THIRD");
+        for (sector, value) in [(0u8, 0x10u8), (1, 0x11), (2, 0x12)] {
+            let offset = D64::track_offset(1) + sector as usize * 256;
+            bytes[offset] = 0;
+            bytes[offset + 1] = 0;
+            bytes[offset + 2] = value;
+        }
+
+        let disk = D64::from_bytes(&bytes).unwrap();
+        let entries = disk.directory();
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["FIRST", "SECOND", "THIRD"]);
+        assert_eq!(disk.file("FIRST").unwrap()[0], 0x10);
+        assert_eq!(disk.file("SECOND").unwrap()[0], 0x11);
+        assert_eq!(disk.file("THIRD").unwrap()[0], 0x12);
+    }
+
+    #[test]
+    fn deleted_entry_does_not_hide_broken_live_chain() {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let dir = D64::track_offset(18) + 256;
+        bytes[dir] = 0;
+        bytes[dir + 1] = 0xFF;
+        set_entry(&mut bytes, 0, 0x80, 0, 0, b"DELETED");
+        set_entry(&mut bytes, 1, 0x82, 99, 0, b"BROKEN");
+        assert!(D64::from_bytes(&bytes).is_err());
     }
 
     #[test]
