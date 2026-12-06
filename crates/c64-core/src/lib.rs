@@ -12,6 +12,7 @@ pub mod cart;
 pub mod d64;
 pub mod drive;
 pub mod gcr;
+pub mod iec;
 pub mod framebuffer;
 pub mod joystick;
 pub mod keyboard;

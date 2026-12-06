@@ -4,7 +4,10 @@ use crate::bus::CpuBus;
 use crate::cart::Cart;
 use crate::cia::Cia;
 use crate::cpu::{Cpu6510, TraceEntry};
+use crate::d64::D64;
+use crate::drive::Drive;
 use crate::framebuffer::Framebuffer;
+use crate::iec::IecBus;
 use crate::joystick::{Joystick, JoystickPort};
 use crate::keyboard::Keyboard;
 use crate::roms::Roms;
@@ -47,6 +50,8 @@ pub struct System {
     keyboard: Keyboard,
     joystick: Joystick,
     cart: Option<Cart>,
+    drive: Option<Drive>,
+    drive_accumulator: u32,
     cycles: u64,
     prev_cia2_irq: bool,
     pc_breakpoint: Option<u16>,
@@ -80,6 +85,8 @@ impl System {
             keyboard: Keyboard::new(),
             joystick: Joystick::new(),
             cart,
+            drive: None,
+            drive_accumulator: 0,
             cycles: 0,
             prev_cia2_irq: false,
             pc_breakpoint: None,
@@ -96,6 +103,10 @@ impl System {
         self.cia2.reset();
         self.keyboard.reset();
         self.joystick.reset();
+        if let Some(drive) = &mut self.drive {
+            drive.reset();
+        }
+        self.drive_accumulator = 0;
         self.cycles = 0;
         self.prev_cia2_irq = false;
 
@@ -164,6 +175,19 @@ impl System {
 
         self.cia1.tick();
         self.cia2.tick();
+
+        if self.drive.is_some() {
+            self.sync_iec();
+            self.drive_accumulator += 1_000_000;
+            if self.drive_accumulator >= 985_248 {
+                self.drive_accumulator -= 985_248;
+                if let Some(drive) = &mut self.drive {
+                    drive.tick();
+                }
+                self.sync_iec();
+            }
+        }
+
         self.sid.tick();
         self.cycles += 1;
     }
@@ -286,6 +310,78 @@ impl System {
 
     pub fn joystick_mut(&mut self) -> &mut Joystick {
         &mut self.joystick
+    }
+
+    /// Подключает 1541 с образом D64. Нужен dos1541.rom.
+    pub fn attach_drive(&mut self, disk: D64) -> Result<(), String> {
+        let Some(rom) = self.roms.dos1541.as_ref() else {
+            return Err("нет dos1541.rom в roms/".into());
+        };
+        let mut copy = Box::new([0u8; 16384]);
+        copy.copy_from_slice(&rom[..]);
+        let mut drive = Drive::new(copy);
+        drive.insert(disk);
+        drive.reset();
+        self.drive = Some(drive);
+        self.drive_accumulator = 0;
+        Ok(())
+    }
+
+    pub fn drive(&self) -> Option<&Drive> {
+        self.drive.as_ref()
+    }
+
+    pub fn drive_mut(&mut self) -> Option<&mut Drive> {
+        self.drive.as_mut()
+    }
+
+    fn sync_iec(&mut self) {
+        let Some(drive) = self.drive.as_mut() else {
+            return;
+        };
+        let c64_out = self.cia2.port_a_output();
+        let c64_atn = c64_out & 0x08 != 0;
+        let c64_clock = c64_out & 0x10 != 0;
+        let c64_data = c64_out & 0x20 != 0;
+
+        let ddrb = drive.via1().ddr_b();
+        let orb = drive.via1().port_b_output();
+        let drive_data = !(ddrb & 0x02 != 0 && orb & 0x02 == 0);
+        let drive_clock = !(ddrb & 0x08 != 0 && orb & 0x08 == 0);
+        let drive_atn = !(ddrb & 0x10 != 0 && orb & 0x10 == 0);
+
+        let bus = IecBus::resolve(
+            c64_atn,
+            c64_clock,
+            c64_data,
+            drive_atn,
+            drive_clock,
+            drive_data,
+        );
+
+        let joystick = self.joystick.state(JoystickPort::Two) & 0x1F;
+        let mut input_a = 0xE0 | joystick;
+        if !bus.clock() {
+            input_a &= !0x40;
+        }
+        if !bus.data() {
+            input_a &= !0x80;
+        }
+        self.cia2.set_input_a(input_a);
+
+        let mut input_b = 0xFF;
+        if !bus.data() {
+            input_b &= !0x01;
+        }
+        if !bus.clock() {
+            input_b &= !0x04;
+        }
+        if !bus.atn() {
+            input_b &= !0x80;
+        }
+        input_b &= !0x60; // device 8: перемычки 00
+        drive.via1_mut().set_input_b(input_b);
+        drive.via1_mut().set_ca1(!bus.atn());
     }
 
     pub fn cia1(&self) -> &Cia {

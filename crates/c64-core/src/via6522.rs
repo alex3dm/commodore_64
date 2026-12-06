@@ -189,6 +189,10 @@ impl Via6522 {
         self.orb & self.ddrb
     }
 
+    pub fn ddr_b(&self) -> u8 {
+        self.ddrb
+    }
+
     pub fn set_ca1(&mut self, level: bool) {
         if level && !self.ca1_level {
             self.ifr |= 0x01;
