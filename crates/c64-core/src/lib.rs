@@ -9,6 +9,8 @@ pub mod bus;
 pub mod cia;
 pub mod cpu;
 pub mod cart;
+pub mod d64;
+pub mod gcr;
 pub mod framebuffer;
 pub mod joystick;
 pub mod keyboard;

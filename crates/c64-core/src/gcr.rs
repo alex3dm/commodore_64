@@ -1,0 +1,136 @@
+//! GCR-кодирование дорожек 1541.
+
+use crate::d64::D64;
+
+const GCR: [u8; 16] = [
+    0x0A, 0x0B, 0x12, 0x13, 0x0E, 0x0F, 0x16, 0x17, 0x09, 0x19, 0x1A, 0x1B, 0x0D, 0x1D,
+    0x1E, 0x15,
+];
+
+pub fn gcr_encode_nibble(nibble: u8) -> u8 {
+    GCR[(nibble & 0x0F) as usize]
+}
+
+pub fn gcr_decode_byte(byte: u8) -> Option<u8> {
+    GCR.iter().position(|&code| code == byte).map(|index| index as u8)
+}
+
+pub fn encode_track(d64: &D64, track: u8, id1: u8, id2: u8) -> Vec<u8> {
+    let sectors = D64::sectors_on_track(track);
+    let mut writer = BitWriter::new();
+
+    for sector in 0..sectors as u8 {
+        // Header sync: 40 единиц; затем заголовок 08, checksum, sector, track, id2, id1, 0F, 0F.
+        for _ in 0..5 {
+            writer.push_byte(0xFF);
+        }
+        let checksum = sector ^ track ^ id2 ^ id1;
+        for byte in [0x08, checksum, sector, track, id2, id1, 0x0F, 0x0F] {
+            writer.push_gcr(byte);
+        }
+        for _ in 0..9 {
+            writer.push_byte(0x00);
+        }
+
+        // Data sync и блок 07 + 256 байт + checksum + 2 pad.
+        for _ in 0..5 {
+            writer.push_byte(0xFF);
+        }
+        writer.push_gcr(0x07);
+        let data = d64.sector(track, sector).copied().unwrap_or([0u8; 256]);
+        let mut data_checksum = 0u8;
+        for byte in data {
+            writer.push_gcr(byte);
+            data_checksum ^= byte;
+        }
+        writer.push_gcr(data_checksum);
+        writer.push_gcr(0);
+        writer.push_gcr(0);
+
+        // Межсекторный gap.
+        for _ in 0..8 {
+            writer.push_byte(0x55);
+        }
+    }
+
+    let target = track_len(track);
+    while writer.bytes.len() < target {
+        writer.push_byte(0x55);
+    }
+    writer.bytes.truncate(target);
+    writer.bytes
+}
+
+fn track_len(track: u8) -> usize {
+    match track {
+        1..=17 => 7_692,
+        18..=24 => 7_142,
+        25..=30 => 6_666,
+        _ => 6_250,
+    }
+}
+
+struct BitWriter {
+    bytes: Vec<u8>,
+    current: u8,
+    bits: u8,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            current: 0,
+            bits: 0,
+        }
+    }
+
+    fn push_bit(&mut self, bit: bool) {
+        self.current = (self.current << 1) | bit as u8;
+        self.bits += 1;
+        if self.bits == 8 {
+            self.bytes.push(self.current);
+            self.current = 0;
+            self.bits = 0;
+        }
+    }
+
+    fn push_bits(&mut self, value: u8, count: u8) {
+        for index in (0..count).rev() {
+            self.push_bit((value >> index) & 1 != 0);
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        self.push_bits(byte, 8);
+    }
+
+    fn push_gcr(&mut self, byte: u8) {
+        self.push_bits(gcr_encode_nibble(byte >> 4), 5);
+        self.push_bits(gcr_encode_nibble(byte & 0x0F), 5);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_d64() -> D64 {
+        D64::from_bytes(&vec![0u8; 174_848]).unwrap()
+    }
+
+    #[test]
+    fn gcr_nibble_round_trip() {
+        for nibble in 0..16 {
+            let encoded = gcr_encode_nibble(nibble);
+            assert_eq!(gcr_decode_byte(encoded), Some(nibble));
+        }
+    }
+
+    #[test]
+    fn gcr_track_contains_sync_and_header() {
+        let track = encode_track(&empty_d64(), 18, 0x41, 0x42);
+        assert!(track.windows(5).any(|window| window == [0xFF; 5]));
+        assert!(track.windows(4).any(|window| window == [0xFF; 4]));
+    }
+}
