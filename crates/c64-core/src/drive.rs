@@ -85,6 +85,9 @@ impl Drive {
         // текущую дорожку, которую помнит DOS.
         self.bit_position = 0;
         self.bit_accumulator = 0;
+        self.shift = 0;
+        self.bits = 0;
+        self.ones = 0;
         self.sync = false;
         self.so_pending = 0;
     }
@@ -166,6 +169,11 @@ impl Drive {
 
     pub fn motor(&self) -> bool {
         self.motor
+    }
+
+    /// Идёт ли запись на носитель (PCR/DDRA в режиме записи).
+    pub fn is_writing(&self) -> bool {
+        self.write_mode()
     }
 
     pub fn image(&self) -> Option<&D64> {
@@ -479,13 +487,21 @@ mod tests {
     #[test]
     fn insert_preserves_head_position() {
         let mut drive = drive_with_disk();
-        drive.write(0x1C02, 0x03); // PB0/PB1 — выходы
-        drive.write(0x1C00, 0x03); // фаза 3
+        drive.write(0x1C02, 0x07); // PB0/PB1/PB2 — выходы
+        drive.write(0x1C00, 0x07); // фаза 3 + мотор
         drive.tick();
         assert_eq!(drive.head_track(), 19);
+        assert!(drive.motor());
+        drive.write(0x0000, 0x42); // RAM дисковода
+        let phase = drive.phase;
+        let pc = drive.pc();
 
         drive.insert(D64::from_bytes(&vec![0u8; 174_848]).unwrap());
         assert_eq!(drive.head_track(), 19, "смена диска не двигает головку");
+        assert_eq!(drive.phase, phase, "фаза шагового двигателя сохраняется");
+        assert!(drive.motor(), "мотор остаётся включённым");
+        assert_eq!(drive.read(0x0000), 0x42, "RAM DOS не сбрасывается");
+        assert_eq!(drive.pc(), pc, "CPU DOS не сбрасывается");
     }
 
     #[test]
@@ -503,6 +519,10 @@ mod tests {
         assert!(drive.write_latch.is_none());
         assert!(!drive.write_active);
         assert!(drive.dirty.iter().all(|dirty| !dirty));
+        assert!(
+            drive.is_writing(),
+            "PCR/DDRA остаются в write-режиме; приложение должно отклонить F11"
+        );
     }
 
     #[test]
