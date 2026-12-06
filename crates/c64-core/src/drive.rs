@@ -184,11 +184,12 @@ impl Drive {
         let mut total = 0;
         for index in 0..35 {
             if self.dirty[index] {
-                let count = commit_track(image, &disk.tracks[index], (index + 1) as u8)?;
-                if count == 0 {
+                let track = (index + 1) as u8;
+                let count = commit_track(image, &disk.tracks[index], track)?;
+                let expected = D64::sectors_on_track(track);
+                if count != expected {
                     return Err(D64Error::Invalid(format!(
-                        "дорожка {} не содержит валидных секторов",
-                        index + 1
+                        "дорожка {track}: декодировано {count} из {expected} секторов"
                     )));
                 }
                 total += count;
@@ -457,6 +458,19 @@ mod tests {
         drive.disk.as_mut().unwrap().tracks[0].fill(0);
         drive.dirty[0] = true;
         assert!(drive.commit().is_err(), "пустая дорожка — это ошибка");
+        assert!(drive.dirty[0], "dirty не должен сбрасываться при ошибке");
+    }
+
+    #[test]
+    fn commit_rejects_partial_dirty_track() {
+        let mut drive = drive_with_disk();
+        // Байт 40 — в data-блоке сектора 0 дорожки 1; портим checksum.
+        drive.disk.as_mut().unwrap().tracks[0][40] ^= 0x01;
+        drive.dirty[0] = true;
+        assert!(
+            drive.commit().is_err(),
+            "частичная дорожка не должна молча коммититься"
+        );
         assert!(drive.dirty[0], "dirty не должен сбрасываться при ошибке");
     }
 

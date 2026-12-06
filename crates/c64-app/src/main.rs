@@ -128,12 +128,14 @@ pub(crate) fn prepare_work_disk(
             .map_or_else(|| "disk".into(), |stem| stem.to_string_lossy());
         PathBuf::from("saves").join(format!("{stem}.d64"))
     });
-    if same_file(source, &work) {
-        return Err("рабочая копия совпадает с исходным образом".into());
-    }
     if let Some(parent) = work.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("не удалось создать {}: {error}", parent.display()))?;
+    }
+    // Проверяем идентичность после создания родителя: путь вида
+    // `missing/../source.d64` до создания `missing` ещё не резолвится.
+    if same_file(source, &work) {
+        return Err("рабочая копия совпадает с исходным образом".into());
     }
     if !work.exists() {
         std::fs::copy(source, &work)
@@ -152,6 +154,7 @@ pub(crate) fn prepare_blank_disk(path: &Path) -> Result<D64, String> {
             .map_err(|error| format!("не удалось создать {}: {error}", parent.display()))?;
     }
     if path.exists() {
+        make_writable(path)?;
         return D64::from_file(path).map_err(|error| error.to_string());
     }
     let disk = D64::blank(b"BLANK           ", b'0', b'0');
@@ -267,6 +270,12 @@ mod tests {
         assert!(
             prepare_work_disk(&source, Some(&dotted)).is_err(),
             "путь с ./ не должен считаться отдельным файлом"
+        );
+
+        let missing = dir.join("missing").join("..").join("source.d64");
+        assert!(
+            prepare_work_disk(&source, Some(&missing)).is_err(),
+            "путь через ещё не созданный каталог не должен обходить проверку"
         );
 
         #[cfg(unix)]

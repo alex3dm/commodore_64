@@ -83,10 +83,11 @@ fn track_len(track: u8) -> usize {
 pub fn decode_track(stream: &[u8], track: u8) -> Vec<(u8, [u8; 256])> {
     let mut sectors = Vec::new();
     let mut seen = [false; 24];
-    let prefix = 512.min(stream.len());
-    let mut circular = Vec::with_capacity(stream.len() + prefix);
+    // Дублируем всю дорожку: блок с длинным sync может пересечь границу
+    // в любом месте, а не только в пределах фиксированного префикса.
+    let mut circular = Vec::with_capacity(stream.len() * 2);
     circular.extend_from_slice(stream);
-    circular.extend_from_slice(&stream[..prefix]);
+    circular.extend_from_slice(stream);
 
     let mut position = 0;
     while let Some(sync) = find_sync_bytes(&circular, position) {
@@ -151,10 +152,11 @@ fn decode_block(stream: &[u8], sync: usize, track: u8) -> Option<(u8, [u8; 256],
         return None;
     }
 
-    // 325 байт data-блока и 8 байт gap. Считаем от начала
-    // 5-байтовой синхропоследовательности: лишние $FF перед
-    // маркером не сдвигают следующий заголовок на дорожке.
-    Some((sector, data, data_sync + 5 + 325 + 8))
+    // Следующий заголовок ищем сразу после 325-байтового data-блока
+    // (маркер + 256 данных + checksum + 2 pad). Длину gap не фиксируем:
+    // реальный DOS-формат использует другую раскладку, чем encode_track,
+    // и фиксированные 8 байт пропускали каждый второй заголовок.
+    Some((sector, data, data_start + 325))
 }
 
 fn find_sync_bytes(stream: &[u8], from: usize) -> Option<usize> {
@@ -332,6 +334,90 @@ mod tests {
                 assert_eq!(data, [sector; 256], "сдвиг {shift}, сектор {sector}");
             }
         }
+    }
+
+    #[test]
+    fn gcr_decoder_handles_wrapped_long_sync() {
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let stream = encode_track(&disk, 1, 0x41, 0x42);
+        for extra in [174usize, 300] {
+            let mut long = Vec::with_capacity(stream.len() + extra);
+            long.extend_from_slice(&stream[..24]);
+            long.extend(std::iter::repeat(0xFF).take(extra));
+            long.extend_from_slice(&stream[24..]);
+            for shift in [1usize, 50] {
+                let mut rotated = Vec::with_capacity(long.len());
+                rotated.extend_from_slice(&long[shift..]);
+                rotated.extend_from_slice(&long[..shift]);
+                let sectors = decode_track(&rotated, 1);
+                assert_eq!(sectors.len(), 21, "extra={extra}, shift={shift}");
+                for (sector, data) in sectors {
+                    assert_eq!(data, [sector; 256], "extra={extra}, shift={shift}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gcr_decoder_skips_bad_header_checksum() {
+        let mut disk = empty_d64();
+        for sector in 0..21u8 {
+            disk.write_sector(1, sector, &[sector; 256]).unwrap();
+        }
+        let mut stream = encode_track(&disk, 1, 0x41, 0x42);
+        // Байт 6 — в GCR-заголовке сектора 0.
+        stream[6] ^= 0x01;
+
+        let sectors = decode_track(&stream, 1);
+        assert_eq!(sectors.len(), 20);
+        assert!(!sectors.iter().any(|(sector, _)| *sector == 0));
+        assert!(sectors.iter().any(|(sector, _)| *sector == 1));
+    }
+
+    #[test]
+    fn gcr_decoder_rejects_out_of_range_sector() {
+        let mut writer = BitWriter::new();
+        for _ in 0..5 {
+            writer.push_byte(0xFF);
+        }
+        let sector = 22u8;
+        let track = 1u8;
+        let id2 = 0x42;
+        let id1 = 0x41;
+        let checksum = sector ^ track ^ id2 ^ id1;
+        for byte in [0x08, checksum, sector, track, id2, id1, 0x0F, 0x0F] {
+            writer.push_gcr(byte);
+        }
+        for _ in 0..9 {
+            writer.push_byte(0);
+        }
+        for _ in 0..5 {
+            writer.push_byte(0xFF);
+        }
+        writer.push_gcr(0x07);
+        let mut data = [0u8; 256];
+        data[0] = 0x42;
+        let mut data_checksum = 0u8;
+        for byte in data {
+            writer.push_gcr(byte);
+            data_checksum ^= byte;
+        }
+        writer.push_gcr(data_checksum);
+        writer.push_gcr(0);
+        writer.push_gcr(0);
+
+        assert!(
+            decode_track(&writer.bytes, track).is_empty(),
+            "сектор 22 не существует на дорожке 1"
+        );
+    }
+
+    #[test]
+    fn gcr_decoder_handles_empty_stream() {
+        assert!(decode_track(&[], 1).is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Образ диска D64: 35 дорожек по 17–21 сектору.
 
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -125,45 +126,69 @@ impl D64 {
 
     /// Атомарно записывает образ: сначала во временный файл рядом,
     /// затем rename поверх целевого. При сбое старый D64 остаётся цел.
+    ///
+    /// Если путь — симлинк, запись идёт в его цель, а сам симлинк
+    /// сохраняется. Права существующего файла переносятся на новый.
     pub fn write_file(&self, path: &Path) -> Result<(), D64Error> {
-        let file_name = path
+        let destination = if path.exists() {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        };
+        let file_name = destination
             .file_name()
             .ok_or_else(|| D64Error::Invalid("у пути нет имени файла".into()))?;
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_name = format!(
-            ".{}.{}.{}.tmp",
-            file_name.to_string_lossy(),
-            std::process::id(),
-            counter
-        );
-        let temp = path.with_file_name(temp_name);
 
-        let result = (|| {
-            std::fs::write(&temp, &self.bytes).map_err(|source| D64Error::Write {
-                path: temp.clone(),
-                source,
-            })?;
-            let file = std::fs::OpenOptions::new()
+        let mut attempts = 0;
+        let (temp, mut file) = loop {
+            let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let temp_name = format!(
+                ".{}.{}.{}.tmp",
+                file_name.to_string_lossy(),
+                std::process::id(),
+                counter
+            );
+            let temp = destination.with_file_name(temp_name);
+            match std::fs::OpenOptions::new()
                 .write(true)
+                .create_new(true)
                 .open(&temp)
-                .map_err(|source| D64Error::Write {
-                    path: temp.clone(),
-                    source,
-                })?;
-            file.sync_all().map_err(|source| D64Error::Write {
-                path: temp.clone(),
-                source,
-            })?;
-            std::fs::rename(&temp, path).map_err(|source| D64Error::Write {
-                path: path.to_path_buf(),
-                source,
-            })
-        })();
+            {
+                Ok(file) => break (temp, file),
+                Err(source)
+                    if source.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 =>
+                {
+                    attempts += 1;
+                    continue;
+                }
+                Err(source) => return Err(D64Error::Write { path: temp, source }),
+            }
+        };
 
-        if result.is_err() {
+        if let Err(source) = file
+            .write_all(&self.bytes)
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
             let _ = std::fs::remove_file(&temp);
+            return Err(D64Error::Write { path: temp, source });
         }
-        result
+        drop(file);
+
+        if let Ok(metadata) = std::fs::metadata(&destination) {
+            if let Err(source) = std::fs::set_permissions(&temp, metadata.permissions()) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(D64Error::Write { path: temp, source });
+            }
+        }
+        if let Err(source) = std::fs::rename(&temp, &destination) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(D64Error::Write {
+                path: destination,
+                source,
+            });
+        }
+        Ok(())
     }
 
     /// Пустой отформатированный 35-дорожечный диск.
@@ -462,6 +487,65 @@ mod tests {
         }
         // 18/0 и 18/1 заняты.
         assert_eq!(bam[4 + 17 * 4 + 1] & 0x03, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_preserves_symlink_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("c64_d64_symlink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target.d64");
+        let link = dir.join("link.d64");
+
+        let mut first = D64::blank(b"TARGET          ", b'A', b'B');
+        first.write_file(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        first.write_sector(1, 0, &[0x42; 256]).unwrap();
+        first.write_file(&link).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "симлинк должен остаться симлинком"
+        );
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "права целевого файла должны сохраниться");
+        assert_eq!(
+            D64::from_file(&target).unwrap().sector(1, 0),
+            Some(&[0x42; 256])
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_failure_keeps_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("c64_d64_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("disk.d64");
+        let first = D64::blank(b"FIRST           ", b'A', b'B');
+        first.write_file(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let mut second = first.clone();
+        second.write_sector(1, 0, &[0x42; 256]).unwrap();
+        let result = second.write_file(&path);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_err(), "запись в каталог без прав должна падать");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
