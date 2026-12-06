@@ -3,8 +3,11 @@
 use super::{Vic, PALETTE};
 use crate::framebuffer::{FB_HEIGHT, FB_WIDTH};
 
+/// Верхняя видимая строка PAL-кадра в координатах framebuffer.
+/// VIC raster 51 (начало окна RSEL=1) соответствует y=35.
+pub(super) const VISIBLE_TOP: u16 = 16;
+
 pub(super) struct Window {
-    pub(super) top: u16,
     pub(super) left: u16,
     pub(super) width: u16,
     pub(super) rows: u16,
@@ -34,14 +37,13 @@ pub(super) fn window(vic: &Vic) -> Option<Window> {
     let width = if csel { 320 } else { 304 };
     let rows = if rsel { 25 } else { 24 };
     let cols = if csel { 40 } else { 38 };
-    let y = vic.raster;
+    let y = vic.raster.saturating_sub(VISIBLE_TOP);
 
     if y >= FB_HEIGHT as u16 || y < top || y >= top + height {
         return None;
     }
 
     Some(Window {
-        top,
         left,
         width,
         rows,
@@ -63,14 +65,15 @@ mod tests {
         color_ram: &[u8; 1024],
         chargen: &[u8; 4096],
     ) {
-        vic.raster = y;
+        let raster = y + VISIBLE_TOP;
+        vic.raster = raster;
         let bus = super::super::VicBus {
             ram,
             color_ram,
             chargen,
             bank_base: 0,
         };
-        render_line(vic, y, &bus);
+        render_line(vic, raster, &bus);
     }
 
     fn base_vic() -> Vic {

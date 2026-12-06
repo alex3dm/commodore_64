@@ -283,7 +283,7 @@ mod tests {
         vic.write_register(0xD021, 0x06);
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        for _ in 0..(63 * 51 + 1) {
+        for _ in 0..(63 * 67 + 1) {
             vic.tick(&mut bus);
         }
 
@@ -317,7 +317,7 @@ mod tests {
                 bank_base,
             };
 
-            for _ in 0..(63 * 51 + 1) {
+            for _ in 0..(63 * 67 + 1) {
                 vic.tick(&mut bus);
             }
 

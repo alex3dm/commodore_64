@@ -4,7 +4,8 @@ use super::{border, sprites, Vic, VicBus, PALETTE};
 use crate::framebuffer::FB_WIDTH;
 
 pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
-    border::paint(vic, y);
+    let fb_y = y.saturating_sub(border::VISIBLE_TOP);
+    border::paint(vic, fb_y);
 
     let Some(window) = border::window(vic) else {
         return;
@@ -16,10 +17,10 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         let mut foreground = [false; FB_WIDTH];
         for x in window.left..window.left + window.width {
             vic.framebuffer
-                .set(x as usize, y as usize, PALETTE[background]);
+                .set(x as usize, fb_y as usize, PALETTE[background]);
             foreground[x as usize] = false;
         }
-        sprites::render(vic, y, bus, &foreground);
+        sprites::render(vic, y, fb_y, bus, &foreground);
         return;
     }
 
@@ -29,8 +30,13 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let bitmap_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
-    let line_in_char = ((y - window.top + window.yscroll) % 8) as u16;
-    let row = ((y - window.top + window.yscroll) / 8) % window.rows;
+    // Строка/линия считаются от первого badline (0x30 + YSCROLL),
+    // а не от координаты framebuffer: иначе верхние 16 строк кадра
+    // рисуют матрицу прошлого кадра и текст двоится.
+    let first_badline = 0x30 + window.yscroll;
+    let delta = y.saturating_sub(first_badline);
+    let line_in_char = delta % 8;
+    let row = (delta / 8) % window.rows;
     let mut foreground = [false; FB_WIDTH];
 
     // В M3a невалидные режимы ECM+BMM и ECM+MCM выводят чёрные пиксели.
@@ -73,23 +79,20 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
 
         foreground[x as usize] = is_foreground;
         vic.framebuffer
-            .set(x as usize, y as usize, PALETTE[color_index]);
+            .set(x as usize, fb_y as usize, PALETTE[color_index]);
     }
 
-    sprites::render(vic, y, bus, &foreground);
+    sprites::render(vic, y, fb_y, bus, &foreground);
 }
 
 /// c-access на badline: заполняет видео-матрицу и color RAM на строку.
 pub(super) fn fill_matrix(vic: &mut Vic, bus: &VicBus) {
     let rsel = vic.regs[0x11] & 0x08 != 0;
-    let top = if rsel { 35 } else { 39 };
     let rows = if rsel { 25 } else { 24 };
     let yscroll = (vic.regs[0x11] & 0x07) as u16;
     let y = vic.raster;
-    if y < top {
-        return;
-    }
-    let row = ((y - top + yscroll) / 8) % rows;
+    let first_badline = 0x30 + yscroll;
+    let row = (y.saturating_sub(first_badline) / 8) % rows;
     let screen_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
@@ -211,7 +214,7 @@ mod tests {
     ) -> VicBus<'a> {
         vic.write_register(0xD020, 0x00);
         vic.write_register(0xD021, 0x06);
-        vic.raster = 35;
+        vic.raster = 51;
         VicBus {
             ram,
             color_ram,
@@ -225,7 +228,7 @@ mod tests {
             vic.video_matrix[col] = bus.ram[0x0400 + col];
             vic.color_matrix[col] = bus.color_ram[col] & 0x0F;
         }
-        render_line(vic, 35, bus);
+        render_line(vic, 51, bus);
     }
 
     #[test]
@@ -235,7 +238,7 @@ mod tests {
         let mut chargen = [0u8; 4096];
         ram[0x0400] = 1;
         color_ram[0] = 0x0F; // MC=1, foreground 7
-        chargen[8 + 3] = 0b00_11_10_01;
+        chargen[8] = 0b00_11_10_01;
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x1B);
@@ -258,7 +261,7 @@ mod tests {
         let mut color_ram = [0u8; 1024];
         let mut chargen = [0u8; 4096];
         ram[0x0400] = 0x21; // fg 2, bg 1
-        ram[0x2003] = 0b1010_1010;
+        ram[0x2000] = 0b1010_1010;
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x3B); // BMM + DEN + RSEL
@@ -278,7 +281,7 @@ mod tests {
         let mut chargen = [0u8; 4096];
         ram[0x0400] = 0x21;
         color_ram[0] = 0x03;
-        ram[0x2003] = 0b00_01_10_11;
+        ram[0x2000] = 0b00_01_10_11;
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x3B);
@@ -300,7 +303,7 @@ mod tests {
         let mut chargen = [0u8; 4096];
         ram[0x0400] = 0b1100_0001; // фон 3, код 1
         color_ram[0] = 0x07;
-        chargen[8 + 3] = 0b1111_0000;
+        chargen[8] = 0b1111_0000;
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x5B); // ECM + DEN + RSEL
@@ -335,7 +338,7 @@ mod tests {
         let mut chargen = [0u8; 4096];
         ram[0x0400] = 1;
         color_ram[0] = 1;
-        chargen[8 + 3] = 0x40; // пиксель в позиции 1
+        chargen[8] = 0x40; // пиксель в позиции 1
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x1B);
@@ -370,8 +373,8 @@ mod tests {
         let mut ram = [0u8; 65536];
         let mut color_ram = [0u8; 1024];
         let chargen = [0u8; 4096];
-        ram[0x0400 + 80] = 0x2A;
-        color_ram[80] = 0x03;
+        ram[0x0400] = 0x2A;
+        color_ram[0] = 0x03;
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x1B);

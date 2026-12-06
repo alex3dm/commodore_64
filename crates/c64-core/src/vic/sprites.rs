@@ -3,7 +3,13 @@
 use super::{Vic, VicBus, PALETTE};
 use crate::framebuffer::FB_WIDTH;
 
-pub(super) fn render(vic: &mut Vic, y: u16, bus: &VicBus, foreground: &[bool; FB_WIDTH]) {
+pub(super) fn render(
+    vic: &mut Vic,
+    y: u16,
+    fb_y: u16,
+    bus: &VicBus,
+    foreground: &[bool; FB_WIDTH],
+) {
     let Some(window) = super::border::window(vic) else {
         return;
     };
@@ -100,7 +106,7 @@ pub(super) fn render(vic: &mut Vic, y: u16, bus: &VicBus, foreground: &[bool; FB
 
                     if !(behind && foreground[x]) {
                         vic.framebuffer
-                            .set(x, y as usize, PALETTE[sprite_color as usize]);
+                            .set(x, fb_y as usize, PALETTE[sprite_color as usize]);
                     }
                 }
             }
@@ -123,7 +129,7 @@ mod tests {
         vic.write_register(0xD018, 0x15);
         vic.write_register(0xD020, 0x00);
         vic.write_register(0xD021, 0x06);
-        vic.raster = 50;
+        vic.raster = 66;
         vic
     }
 
@@ -155,7 +161,7 @@ mod tests {
 
         let mut vic = setup();
         vic.write_register(0xD000, 100);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD015, 0x01);
         vic.write_register(0xD027, 0x02);
         draw(&mut vic, &ram, &color_ram, &chargen);
@@ -174,7 +180,7 @@ mod tests {
 
         let mut vic = setup();
         vic.write_register(0xD000, 100);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD027, 0x02);
         draw(&mut vic, &ram, &color_ram, &chargen);
 
@@ -191,7 +197,7 @@ mod tests {
 
         let mut vic = setup();
         vic.write_register(0xD000, 100);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD015, 0x01);
         vic.write_register(0xD01C, 0x01); // multicolor
         vic.write_register(0xD01D, 0x01); // X expansion
@@ -217,7 +223,7 @@ mod tests {
         let mut vic = setup();
         vic.write_register(0xD000, 44); // 300 = 256 + 44
         vic.write_register(0xD010, 0x01);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD015, 0x01);
         vic.write_register(0xD027, 0x02);
         draw(&mut vic, &ram, &color_ram, &chargen);
@@ -235,7 +241,7 @@ mod tests {
 
         let mut vic = setup();
         vic.write_register(0xD000, 0);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD015, 0x01);
         vic.write_register(0xD027, 0x02);
         draw(&mut vic, &ram, &color_ram, &chargen);
@@ -253,16 +259,16 @@ mod tests {
 
         let mut vic = setup();
         vic.write_register(0xD000, 100);
-        vic.write_register(0xD001, 50);
+        vic.write_register(0xD001, 66);
         vic.write_register(0xD015, 0x01);
         vic.write_register(0xD017, 0x01);
         vic.write_register(0xD027, 0x02);
 
-        vic.raster = 50;
+        vic.raster = 66;
         draw(&mut vic, &ram, &color_ram, &chargen);
         assert_eq!(vic.framebuffer().get(100, 50), PALETTE[2]);
 
-        vic.raster = 51;
+        vic.raster = 67;
         draw(&mut vic, &ram, &color_ram, &chargen);
         assert_eq!(vic.framebuffer().get(100, 51), PALETTE[2]);
     }
@@ -282,7 +288,7 @@ mod tests {
         for (priority, expected) in [(0x00, PALETTE[2]), (0x01, PALETTE[1])] {
             let mut vic = setup();
             vic.write_register(0xD000, 100);
-            vic.write_register(0xD001, 50);
+            vic.write_register(0xD001, 66);
             vic.write_register(0xD015, 0x01);
             vic.write_register(0xD01B, priority);
             vic.write_register(0xD027, 0x02);
@@ -310,7 +316,7 @@ mod tests {
         let mut vic = setup();
         for sprite in 0..2 {
             vic.write_register(0xD000 + sprite * 2, 100);
-            vic.write_register(0xD001 + sprite * 2, 50);
+            vic.write_register(0xD001 + sprite * 2, 66);
             vic.write_register(0xD027 + sprite, (0x02 + sprite) as u8);
         }
         vic.write_register(0xD015, 0x03);
