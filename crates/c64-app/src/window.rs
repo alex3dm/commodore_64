@@ -17,6 +17,7 @@ use winit::window::{Window, WindowId};
 
 use crate::audio::AudioOutput;
 use crate::cli::CliConfig;
+use crate::disks::DiskSet;
 use crate::input::KeyTracker;
 
 /// ~50.125 Гц — кадр PAL C64.
@@ -26,7 +27,7 @@ const AUDIO_LOW_FRAMES: usize = 48_000 * 30 / 1000;
 /// Выше этого запаса кадр пропускается, чтобы не переполнять буфер.
 const AUDIO_HIGH_FRAMES: usize = 48_000 * 150 / 1000;
 
-pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error>> {
+pub fn run_window(config: CliConfig, system: System, disks: DiskSet) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let context = Context::new(event_loop.owned_display_handle())?;
     let audio = match AudioOutput::start() {
@@ -39,6 +40,7 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
     let mut app = App {
         config,
         system,
+        disks,
         context,
         window: None,
         surface: None,
@@ -62,6 +64,7 @@ pub fn run_window(config: CliConfig, system: System) -> Result<(), Box<dyn Error
 struct App {
     config: CliConfig,
     system: System,
+    disks: DiskSet,
     context: Context<OwnedDisplayHandle>,
     window: Option<Rc<Window>>,
     surface: Option<Surface<OwnedDisplayHandle, Rc<Window>>>,
@@ -87,11 +90,9 @@ impl App {
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(path) = &self.config.save_disk {
-            if let Err(error) = crate::flush_disk(&mut self.system, path) {
-                self.fail(event_loop, error);
-                return;
-            }
+        if let Err(error) = self.disks.flush_current(&mut self.system) {
+            self.fail(event_loop, error);
+            return;
         }
         event_loop.exit();
     }
@@ -137,7 +138,7 @@ impl ApplicationHandler for App {
 
         let scale = self.config.scale;
         let attributes = Window::default_attributes()
-            .with_title("Commodore 64")
+            .with_title(self.disks.title())
             .with_resizable(false)
             .with_inner_size(PhysicalSize::new(
                 FB_WIDTH as u32 * scale,
@@ -184,6 +185,22 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if code == KeyCode::F11 {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            match self.disks.swap_next(&mut self.system) {
+                                Ok(Some(_)) => {
+                                    let title = self.disks.title();
+                                    if let Some(window) = &self.window {
+                                        window.set_title(&title);
+                                    }
+                                    println!("{title}");
+                                }
+                                Ok(None) => println!("подключён один диск"),
+                                Err(error) => eprintln!("диск: {error}"),
+                            }
+                        }
+                        return;
+                    }
                     if code == KeyCode::F12 {
                         if event.state == ElementState::Pressed && !event.repeat {
                             self.joystick_mode = !self.joystick_mode;

@@ -20,12 +20,12 @@ use c64_core::roms::Roms;
 use c64_core::system::System;
 
 fn main() -> ExitCode {
-    let mut config = match cli::parse_args(std::env::args().skip(1)) {
+    let config = match cli::parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE] [--save-disk FILE] [--dump-dir DIR] [--trace N] [--monitor]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE]... [--save-disk FILE]... [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
@@ -49,28 +49,15 @@ fn main() -> ExitCode {
     let mut system = System::new_with_cart(roms, cart);
     system.sid_mut().set_model(config.sid_model);
 
-    if let Some(path) = &config.disk {
-        let (work_path, disk) = match prepare_work_disk(path, config.save_disk.as_deref()) {
-            Ok(work) => work,
-            Err(error) => {
-                eprintln!("диск: {error}");
-                return ExitCode::from(2);
-            }
-        };
-        if let Err(error) = system.attach_drive(disk) {
+    let mut disks = match disks::DiskSet::prepare(&config.disks, &config.save_disks) {
+        Ok(disks) => disks,
+        Err(error) => {
             eprintln!("диск: {error}");
             return ExitCode::from(2);
         }
-        config.save_disk = Some(work_path);
-    } else if let Some(path) = &config.save_disk {
-        let disk = match prepare_blank_disk(path) {
-            Ok(disk) => disk,
-            Err(error) => {
-                eprintln!("диск: {error}");
-                return ExitCode::from(2);
-            }
-        };
-        if let Err(error) = system.attach_drive(disk) {
+    };
+    if !disks.is_empty() {
+        if let Err(error) = disks.attach(&mut system) {
             eprintln!("диск: {error}");
             return ExitCode::from(2);
         }
@@ -88,11 +75,9 @@ fn main() -> ExitCode {
     if config.monitor {
         let result = monitor::run(&mut system);
         if result.is_ok() {
-            if let Some(path) = &config.save_disk {
-                if let Err(error) = flush_disk(&mut system, path) {
-                    eprintln!("диск: {error}");
-                    return ExitCode::FAILURE;
-                }
+            if let Err(error) = disks.flush_current(&mut system) {
+                eprintln!("диск: {error}");
+                return ExitCode::FAILURE;
             }
         }
         return match result {
@@ -105,9 +90,10 @@ fn main() -> ExitCode {
     }
 
     let result = if config.headless {
-        headless::run_headless(config, system).map_err(|error| format!("headless: {error}"))
+        headless::run_headless(config, system, disks)
+            .map_err(|error| format!("headless: {error}"))
     } else {
-        window::run_window(config, system).map_err(|error| format!("окно: {error}"))
+        window::run_window(config, system, disks).map_err(|error| format!("окно: {error}"))
     };
 
     match result {

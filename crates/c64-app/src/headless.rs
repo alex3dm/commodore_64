@@ -8,6 +8,7 @@ use c64_core::sid::AUDIO_SAMPLE_RATE;
 use c64_core::system::System;
 
 use crate::cli::CliConfig;
+use crate::disks::DiskSet;
 use crate::wav::write_wav;
 
 /// Пишет кадр в бинарный PPM (P6).
@@ -24,7 +25,7 @@ pub fn write_ppm<W: Write>(writer: &mut W, fb: &Framebuffer) -> io::Result<()> {
 }
 
 /// Выполняет N кадров, пишет скриншот, WAV и debug-дамп, если запрошены.
-pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
+pub fn run_headless(config: CliConfig, mut system: System, mut disks: DiskSet) -> io::Result<()> {
     if let Some(capacity) = config.trace {
         system.enable_trace(capacity);
     }
@@ -60,9 +61,9 @@ pub fn run_headless(config: CliConfig, mut system: System) -> io::Result<()> {
         write_dump(dir, &system, config.trace.is_some())?;
     }
 
-    if let Some(path) = &config.save_disk {
-        crate::flush_disk(&mut system, path).map_err(io::Error::other)?;
-    }
+    disks
+        .flush_current(&mut system)
+        .map_err(io::Error::other)?;
 
     Ok(())
 }
@@ -160,11 +161,11 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
-            disk: None,
-            save_disk: None,
+            disks: Vec::new(),
+            save_disks: Vec::new(),
         };
 
-        run_headless(config, system).unwrap();
+        run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(data.starts_with(b"P6\n384 272\n255\n"));
         std::fs::remove_file(&path).ok();
@@ -192,11 +193,11 @@ mod tests {
             dump_dir: Some(out.clone()),
             trace: Some(32),
             monitor: false,
-            disk: None,
-            save_disk: None,
+            disks: Vec::new(),
+            save_disks: Vec::new(),
         };
 
-        run_headless(config, system).unwrap();
+        run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
         assert_eq!(std::fs::read(out.join("ram.bin")).unwrap().len(), 65536);
         assert!(std::fs::read_to_string(out.join("regs.txt"))
             .unwrap()
@@ -230,11 +231,11 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
-            disk: None,
-            save_disk: None,
+            disks: Vec::new(),
+            save_disks: Vec::new(),
         };
 
-        run_headless(config, system).unwrap();
+        run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(data.starts_with(b"RIFF"));
         assert_eq!(&data[8..12], b"WAVE");

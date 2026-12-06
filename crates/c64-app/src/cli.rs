@@ -20,8 +20,8 @@ pub struct CliConfig {
     pub dump_dir: Option<PathBuf>,
     pub trace: Option<usize>,
     pub monitor: bool,
-    pub disk: Option<PathBuf>,
-    pub save_disk: Option<PathBuf>,
+    pub disks: Vec<PathBuf>,
+    pub save_disks: Vec<PathBuf>,
 }
 
 /// Ошибка разбора аргументов.
@@ -35,6 +35,7 @@ pub enum CliError {
     ConflictingProgram,
     TraceNeedsDump,
     ConflictingMode,
+    TooManySaveDisks,
 }
 
 impl std::fmt::Display for CliError {
@@ -61,6 +62,9 @@ impl std::fmt::Display for CliError {
             CliError::ConflictingMode => {
                 write!(f, "нельзя одновременно --headless и --monitor")
             }
+            CliError::TooManySaveDisks => {
+                write!(f, "задано больше --save-disk, чем --disk")
+            }
         }
     }
 }
@@ -83,8 +87,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         dump_dir: None,
         trace: None,
         monitor: false,
-        disk: None,
-        save_disk: None,
+        disks: Vec::new(),
+        save_disks: Vec::new(),
     };
 
     let mut args = args.into_iter();
@@ -98,13 +102,13 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                 let value = args
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--disk".into()))?;
-                config.disk = Some(PathBuf::from(value));
+                config.disks.push(PathBuf::from(value));
             }
             "--save-disk" => {
                 let value = args
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--save-disk".into()))?;
-                config.save_disk = Some(PathBuf::from(value));
+                config.save_disks.push(PathBuf::from(value));
             }
             "--cart" => {
                 let value = args
@@ -186,6 +190,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
     if config.monitor && config.headless {
         return Err(CliError::ConflictingMode);
     }
+    if !config.disks.is_empty() && config.save_disks.len() > config.disks.len() {
+        return Err(CliError::TooManySaveDisks);
+    }
 
     Ok(config)
 }
@@ -217,20 +224,51 @@ mod tests {
         assert_eq!(cfg.dump_dir, None);
         assert_eq!(cfg.trace, None);
         assert!(!cfg.monitor);
-        assert_eq!(cfg.disk, None);
-        assert_eq!(cfg.save_disk, None);
+        assert!(cfg.disks.is_empty());
+        assert!(cfg.save_disks.is_empty());
     }
 
     #[test]
     fn save_disk_path_is_parsed() {
         let cfg = parse_args([String::from("--save-disk"), String::from("work.d64")]).unwrap();
-        assert_eq!(cfg.save_disk, Some(PathBuf::from("work.d64")));
+        assert_eq!(cfg.save_disks, vec![PathBuf::from("work.d64")]);
     }
 
     #[test]
     fn disk_path_is_parsed() {
         let cfg = parse_args([String::from("--disk"), String::from("game.d64")]).unwrap();
-        assert_eq!(cfg.disk, Some(std::path::PathBuf::from("game.d64")));
+        assert_eq!(cfg.disks, vec![PathBuf::from("game.d64")]);
+    }
+
+    #[test]
+    fn multiple_disks_are_parsed() {
+        let args = ["--disk", "a.d64", "--disk", "b.d64"].map(String::from);
+        let cfg = parse_args(args).unwrap();
+        assert_eq!(cfg.disks, vec![PathBuf::from("a.d64"), PathBuf::from("b.d64")]);
+    }
+
+    #[test]
+    fn multiple_save_disks_are_parsed() {
+        let args = ["--save-disk", "a.d64", "--save-disk", "b.d64"].map(String::from);
+        let cfg = parse_args(args).unwrap();
+        assert_eq!(
+            cfg.save_disks,
+            vec![PathBuf::from("a.d64"), PathBuf::from("b.d64")]
+        );
+    }
+
+    #[test]
+    fn too_many_save_disks_is_an_error() {
+        let args = [
+            "--disk",
+            "a.d64",
+            "--save-disk",
+            "wa.d64",
+            "--save-disk",
+            "wb.d64",
+        ]
+        .map(String::from);
+        assert_eq!(parse_args(args).unwrap_err(), CliError::TooManySaveDisks);
     }
 
     #[test]

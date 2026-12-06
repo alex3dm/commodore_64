@@ -136,24 +136,24 @@ impl DiskSet {
 
     /// Транзакционная смена: current меняется только после успешной вставки.
     pub(crate) fn swap_next(&mut self, system: &mut System) -> Result<Option<usize>, String> {
-        if self.slots.len() < 2 {
+        if self.len() < 2 {
             return Ok(None);
         }
         self.flush_current(system)?;
-        let next = (self.current + 1) % self.slots.len();
+        let next = (self.current() + 1) % self.len();
         system.insert_disk(self.slots[next].image.clone())?;
         self.current = next;
         Ok(Some(next))
     }
 
     pub(crate) fn title(&self) -> String {
-        if self.slots.is_empty() {
+        if self.is_empty() {
             return "Commodore 64".into();
         }
         format!(
             "Commodore 64 — диск {}/{}: {}",
-            self.current + 1,
-            self.slots.len(),
+            self.current() + 1,
+            self.len(),
             self.slots[self.current].name()
         )
     }
@@ -258,7 +258,7 @@ mod tests {
         let set = DiskSet::prepare_in(&[a, b], &[wa.clone(), wb.clone()], &dir.join("saves"))
             .unwrap();
         assert_eq!(set.len(), 2);
-        assert_eq!(set.current, 0);
+        assert_eq!(set.current(), 0);
         assert_eq!(set.slots[0].work, wa);
         assert_eq!(set.slots[1].work, wb);
         std::fs::remove_dir_all(&dir).ok();
@@ -345,7 +345,7 @@ mod tests {
         let mut system = system(false);
 
         assert!(set.swap_next(&mut system).is_err());
-        assert_eq!(set.current, 0, "неудачный swap не двигает текущий слот");
+        assert_eq!(set.current(), 0, "неудачный swap не двигает текущий слот");
         std::fs::remove_dir_all(&dir).ok();
     }
 
