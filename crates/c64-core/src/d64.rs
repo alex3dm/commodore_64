@@ -57,7 +57,9 @@ impl D64 {
             })?;
             for index in 0..8 {
                 let entry = &data[index * 32..index * 32 + 32];
-                if entry[2] != 0 {
+                // Удалённые файлы (тип DEL, младший ниббл 0) могут
+                // ссылаться на 0/0; цепочку у них проверять нечего.
+                if entry[2] != 0 && entry[2] & 0x0F != 0 {
                     self.validate_chain(entry[3], entry[4])?;
                 }
             }
@@ -286,6 +288,10 @@ impl D64 {
                 let file_type = entry[2];
                 if file_type == 0 {
                     return entries;
+                }
+                if file_type & 0x0F == 0 {
+                    // Удалённый файл: KERNAL его не показывает и не грузит.
+                    continue;
                 }
                 entries.push(DirectoryEntry {
                     name: petscii_name(&entry[5..21]),
@@ -566,6 +572,19 @@ mod tests {
         bytes[dir + 3] = 99; // нет такой дорожки
         bytes[dir + 4] = 0;
         assert!(D64::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn deleted_directory_entry_is_ignored() {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let dir = D64::track_offset(18) + 256;
+        bytes[dir] = 0;
+        bytes[dir + 1] = 0xFF;
+        bytes[dir + 2] = 0x80; // DEL
+        bytes[dir + 3] = 0;
+        bytes[dir + 4] = 0;
+        let disk = D64::from_bytes(&bytes).unwrap();
+        assert!(disk.directory().is_empty());
     }
 
     #[test]
