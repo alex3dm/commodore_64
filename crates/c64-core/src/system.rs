@@ -5,6 +5,7 @@ use crate::cart::Cart;
 use crate::cia::Cia;
 use crate::cpu::Cpu6510;
 use crate::framebuffer::Framebuffer;
+use crate::joystick::{Joystick, JoystickPort};
 use crate::keyboard::Keyboard;
 use crate::roms::Roms;
 use crate::sid::Sid;
@@ -23,6 +24,7 @@ pub struct System {
     cia1: Cia,
     cia2: Cia,
     keyboard: Keyboard,
+    joystick: Joystick,
     cart: Option<Cart>,
     cycles: u64,
     prev_cia2_irq: bool,
@@ -53,6 +55,7 @@ impl System {
             cia1: Cia::new(),
             cia2: Cia::new(),
             keyboard: Keyboard::new(),
+            joystick: Joystick::new(),
             cart,
             cycles: 0,
             prev_cia2_irq: false,
@@ -67,6 +70,7 @@ impl System {
         self.cia1.reset();
         self.cia2.reset();
         self.keyboard.reset();
+        self.joystick.reset();
         self.cycles = 0;
         self.prev_cia2_irq = false;
 
@@ -90,7 +94,11 @@ impl System {
         self.cpu.set_irq(irq);
 
         let selected = !self.cia1.port_a_output() & 0xFF;
-        self.cia1.set_input_b(self.keyboard.rows(selected));
+        self.cia1
+            .set_input_a(self.joystick.state(JoystickPort::Two));
+        self.cia1.set_input_b(
+            self.keyboard.rows(selected) & self.joystick.state(JoystickPort::One),
+        );
         if self.keyboard.take_restore() {
             self.cpu.pulse_nmi();
         }
@@ -175,6 +183,14 @@ impl System {
 
     pub fn keyboard_mut(&mut self) -> &mut Keyboard {
         &mut self.keyboard
+    }
+
+    pub fn joystick(&self) -> &Joystick {
+        &self.joystick
+    }
+
+    pub fn joystick_mut(&mut self) -> &mut Joystick {
+        &mut self.joystick
     }
 
     pub fn cia1(&self) -> &Cia {

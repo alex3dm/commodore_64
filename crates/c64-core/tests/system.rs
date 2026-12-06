@@ -1,6 +1,7 @@
 use c64_core::bus::{Bus, CpuBus};
 use c64_core::cart::Cart;
 use c64_core::cia::Cia;
+use c64_core::joystick::{JoystickButton, JoystickPort};
 use c64_core::roms::Roms;
 use c64_core::sid::Sid;
 use c64_core::system::System;
@@ -107,6 +108,31 @@ fn normal_cart_write_goes_to_ram_under_rom() {
     }
 
     assert_eq!(ram[0x8000], 0x5A);
+}
+
+#[test]
+fn joystick_two_appears_on_cia1_port_a() {
+    let mut system = System::new(fake_roms());
+    system
+        .joystick_mut()
+        .set(JoystickPort::Two, JoystickButton::Up, true);
+    system.cia1_mut().write(0x02, 0x00); // DDRA: входы
+    system.tick();
+
+    assert_eq!(system.cia1().port_a() & 0x01, 0);
+    assert_eq!(system.cia1().port_a() & 0x02, 0x02);
+}
+
+#[test]
+fn joystick_one_appears_on_cia1_port_b() {
+    let mut system = System::new(fake_roms());
+    system
+        .joystick_mut()
+        .set(JoystickPort::One, JoystickButton::Fire, true);
+    system.cia1_mut().write(0x03, 0x00); // DDRB: входы
+    system.tick();
+
+    assert_eq!(system.cia1().port_b() & 0x10, 0);
 }
 
 #[test]

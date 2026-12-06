@@ -10,6 +10,7 @@ pub mod cia;
 pub mod cpu;
 pub mod cart;
 pub mod framebuffer;
+pub mod joystick;
 pub mod keyboard;
 pub mod memory;
 pub mod roms;
