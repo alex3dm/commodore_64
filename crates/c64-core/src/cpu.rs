@@ -186,6 +186,7 @@ pub struct Cpu6510 {
     // Порт $00/$01: направление и данные.
     port_ddr: u8,
     port_data: u8,
+    port_enabled: bool,
 
     cycles: u64,
     instructions: u64,
@@ -211,6 +212,15 @@ pub struct Cpu6510 {
 
 impl Cpu6510 {
     pub fn new() -> Self {
+        Self::with_port(true)
+    }
+
+    /// 6502 без порта $00/$01 — для 1541.
+    pub fn new_6502() -> Self {
+        Self::with_port(false)
+    }
+
+    fn with_port(port_enabled: bool) -> Self {
         Self {
             a: 0,
             x: 0,
@@ -220,6 +230,7 @@ impl Cpu6510 {
             p: FLAG_I | FLAG_U,
             port_ddr: 0x2F,
             port_data: 0x37,
+            port_enabled,
             cycles: 0,
             instructions: 0,
             irq_line: false,
@@ -1772,23 +1783,34 @@ impl Cpu6510 {
 
     /// Чтение с учётом порта 6510 в $00/$01.
     fn read(&mut self, bus: &mut impl Bus, addr: u16) -> u8 {
-        match addr {
-            0x0000 => self.port_ddr,
-            0x0001 => self.port_data,
-            _ => bus.read(addr),
+        if self.port_enabled {
+            match addr {
+                0x0000 => return self.port_ddr,
+                0x0001 => return self.port_data,
+                _ => {}
+            }
         }
+        bus.read(addr)
     }
 
     /// Запись с учётом порта 6510 в $00/$01.
     fn write(&mut self, bus: &mut impl Bus, addr: u16, value: u8) {
-        match addr {
-            0x0000 => self.port_ddr = value,
-            0x0001 => {
-                // Биты, настроенные на вход, сохраняют прежнее значение.
-                self.port_data = (self.port_data & !self.port_ddr) | (value & self.port_ddr);
+        if self.port_enabled {
+            match addr {
+                0x0000 => {
+                    self.port_ddr = value;
+                    return;
+                }
+                0x0001 => {
+                    // Биты, настроенные на вход, сохраняют прежнее значение.
+                    self.port_data =
+                        (self.port_data & !self.port_ddr) | (value & self.port_ddr);
+                    return;
+                }
+                _ => {}
             }
-            _ => bus.write(addr, value),
         }
+        bus.write(addr, value);
     }
 
     fn record_trace(&mut self, pc: u16, opcode: u8) {

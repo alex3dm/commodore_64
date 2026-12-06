@@ -29,19 +29,20 @@ pub struct Drive {
     bits: u8,
     ones: u8,
     sync: bool,
+    so_pending: u8,
 }
 
 impl Drive {
     pub fn new(rom: Box<[u8; ROM_SIZE]>) -> Self {
         Self {
-            cpu: Cpu6510::new(),
+            cpu: Cpu6510::new_6502(),
             ram: Box::new([0u8; RAM_SIZE]),
             rom,
             via1: Via6522::new(),
             via2: Via6522::new(),
             disk: None,
             half_track: 36,
-            phase: 0,
+            phase: 2,
             motor: false,
             bit_position: 0,
             bit_accumulator: 0,
@@ -49,6 +50,7 @@ impl Drive {
             bits: 0,
             ones: 0,
             sync: false,
+            so_pending: 0,
         }
     }
 
@@ -64,6 +66,7 @@ impl Drive {
         self.bit_position = 0;
         self.bit_accumulator = 0;
         self.sync = false;
+        self.so_pending = 0;
     }
 
     pub fn reset(&mut self) {
@@ -71,7 +74,7 @@ impl Drive {
         self.via1.reset();
         self.via2.reset();
         self.half_track = 36;
-        self.phase = 0;
+        self.phase = 2;
         self.motor = false;
         self.bit_position = 0;
         self.bit_accumulator = 0;
@@ -79,6 +82,7 @@ impl Drive {
         self.bits = 0;
         self.ones = 0;
         self.sync = false;
+        self.so_pending = 0;
 
         let mut bus = DriveBus {
             ram: &mut *self.ram,
@@ -90,6 +94,12 @@ impl Drive {
     }
 
     pub fn tick(&mut self) {
+        if self.so_pending > 0 {
+            self.so_pending -= 1;
+            if self.so_pending == 0 {
+                self.cpu.set_overflow(true);
+            }
+        }
         self.via1.tick();
         self.via2.tick();
         self.update_mechanisms();
@@ -116,8 +126,20 @@ impl Drive {
         &mut self.via1
     }
 
+    pub fn via2(&self) -> &Via6522 {
+        &self.via2
+    }
+
     pub fn via2_mut(&mut self) -> &mut Via6522 {
         &mut self.via2
+    }
+
+    pub fn head_track(&self) -> u8 {
+        ((self.half_track + 1) / 2).clamp(1, 35) as u8
+    }
+
+    pub fn motor(&self) -> bool {
+        self.motor
     }
 
     pub fn pc(&self) -> u16 {
@@ -148,11 +170,13 @@ impl Drive {
         let port_b = self.via2.port_b_output();
         let phase = port_b & 0x03;
         if phase != self.phase {
-            let old = sequence_index(self.phase);
-            let new = sequence_index(phase);
-            match (new + 4 - old) % 4 {
-                1 => self.half_track = (self.half_track + 1).min(70),
-                3 => self.half_track = (self.half_track - 1).max(2),
+            match (self.phase, phase) {
+                (0, 1) | (1, 2) | (2, 3) | (3, 0) => {
+                    self.half_track = (self.half_track + 1).min(70)
+                }
+                (1, 0) | (2, 1) | (3, 2) | (0, 3) => {
+                    self.half_track = (self.half_track - 1).max(2)
+                }
                 _ => {}
             }
             self.phase = phase;
@@ -174,7 +198,7 @@ impl Drive {
             return;
         }
 
-        let track = ((self.half_track / 2).clamp(1, 35)) as usize;
+        let track = (((self.half_track + 1) / 2).clamp(1, 35)) as usize;
         let cycles_per_byte = match track {
             1..=17 => 32,
             18..=24 => 30,
@@ -195,23 +219,26 @@ impl Drive {
         let bit = (byte >> (7 - (self.bit_position % 8))) & 1 != 0;
         self.bit_position = (self.bit_position + 1) % (track_data.len() * 8);
 
-        if bit {
-            self.ones = self.ones.saturating_add(1).min(10);
-        } else {
-            if self.ones >= 10 {
-                self.sync = true;
+        if self.sync {
+            if bit {
+                self.via2.set_input_b(0x10);
+                return;
             }
+            self.sync = false;
+            self.shift = 0;
+            self.bits = 0;
             self.ones = 0;
         }
 
-        if self.sync {
-            if !bit {
-                self.sync = false;
-                self.shift = 0;
-                self.bits = 0;
+        if bit {
+            self.ones = self.ones.saturating_add(1).min(10);
+            if self.ones >= 10 {
+                self.sync = true;
+                self.via2.set_input_b(0x10);
+                return;
             }
-            self.via2.set_input_b(0x10);
-            return;
+        } else {
+            self.ones = 0;
         }
 
         self.shift = (self.shift << 1) | bit as u8;
@@ -220,21 +247,13 @@ impl Drive {
             self.bits = 0;
             self.via2.set_input_a(self.shift);
             self.via2.set_ca1(true);
-            if self.via2.pcr() & 0xE0 == 0xE0 {
-                self.cpu.set_overflow(true);
+            if self.via2.pcr() & 0x0E == 0x0E {
+                self.so_pending = 4;
             }
             self.shift = 0;
         }
-        self.via2.set_input_b(0x10);
-    }
-}
-
-fn sequence_index(phase: u8) -> u8 {
-    match phase {
-        0 => 0,
-        1 => 1,
-        3 => 2,
-        _ => 3,
+        self.via2
+            .set_input_b(0x10 | if self.sync { 0x00 } else { 0x80 });
     }
 }
 
@@ -293,5 +312,27 @@ mod tests {
         drive.write(0x1802, 0xFF); // DDRB
         drive.write(0x1800, 0x55);
         assert_eq!(drive.read(0x1800), 0x55);
+    }
+
+    #[test]
+    fn stepper_follows_gray_phase_direction() {
+        let mut drive = Drive::new(test_rom());
+        drive.reset();
+        assert_eq!(drive.head_track(), 18);
+
+        drive.write(0x1C02, 0x03);
+        drive.write(0x1C00, 0x03);
+        drive.tick();
+        assert_eq!(drive.head_track(), 19);
+
+        drive.write(0x1C00, 0x00);
+        drive.tick();
+        assert_eq!(drive.head_track(), 19);
+
+        drive.write(0x1C00, 0x03);
+        drive.tick();
+        drive.write(0x1C00, 0x02);
+        drive.tick();
+        assert_eq!(drive.head_track(), 18);
     }
 }

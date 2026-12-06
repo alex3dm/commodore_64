@@ -21,6 +21,7 @@ pub struct Via6522 {
     ifr: u8,
     ier: u8,
     ca1_level: bool,
+    ca2_level: bool,
 }
 
 impl Via6522 {
@@ -44,6 +45,7 @@ impl Via6522 {
             ifr: 0,
             ier: 0,
             ca1_level: false,
+            ca2_level: false,
         }
     }
 
@@ -195,14 +197,23 @@ impl Via6522 {
 
     pub fn set_ca1(&mut self, level: bool) {
         if level && !self.ca1_level {
-            self.ifr |= 0x01;
+            self.ifr |= 0x02;
         }
         self.ca1_level = level;
+    }
+
+    /// CA2: активный фронт выставляет IFR bit 0.
+    pub fn set_ca2(&mut self, level: bool) {
+        if level && !self.ca2_level {
+            self.ifr |= 0x01;
+        }
+        self.ca2_level = level;
     }
 
     pub fn pcr(&self) -> u8 {
         self.pcr
     }
+
 }
 
 impl Default for Via6522 {
@@ -266,5 +277,14 @@ mod tests {
             via.tick();
         }
         assert_eq!(via.read(0x0A), 0x00);
+    }
+
+    #[test]
+    fn control_line_flags_use_standard_ca_bits() {
+        let mut via = Via6522::new();
+        via.set_ca1(true);
+        assert_eq!(via.read(0x0D) & 0x02, 0x02);
+        via.set_ca2(true);
+        assert_eq!(via.read(0x0D) & 0x01, 0x01);
     }
 }

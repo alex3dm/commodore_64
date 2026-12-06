@@ -52,6 +52,10 @@ pub struct System {
     cart: Option<Cart>,
     drive: Option<Drive>,
     drive_accumulator: u32,
+    iec_drive_prev_clock: bool,
+    iec_drive_prev_data: bool,
+    iec_drive_visible_clock: bool,
+    iec_drive_visible_data: bool,
     cycles: u64,
     prev_cia2_irq: bool,
     pc_breakpoint: Option<u16>,
@@ -87,6 +91,10 @@ impl System {
             cart,
             drive: None,
             drive_accumulator: 0,
+            iec_drive_prev_clock: true,
+            iec_drive_prev_data: true,
+            iec_drive_visible_clock: true,
+            iec_drive_visible_data: true,
             cycles: 0,
             prev_cia2_irq: false,
             pc_breakpoint: None,
@@ -107,6 +115,10 @@ impl System {
             drive.reset();
         }
         self.drive_accumulator = 0;
+        self.iec_drive_prev_clock = true;
+        self.iec_drive_prev_data = true;
+        self.iec_drive_visible_clock = true;
+        self.iec_drive_visible_data = true;
         self.cycles = 0;
         self.prev_cia2_irq = false;
 
@@ -179,11 +191,12 @@ impl System {
         if self.drive.is_some() {
             self.sync_iec();
             self.drive_accumulator += 1_000_000;
-            if self.drive_accumulator >= 985_248 {
+            while self.drive_accumulator >= 985_248 {
                 self.drive_accumulator -= 985_248;
                 if let Some(drive) = &mut self.drive {
                     drive.tick();
                 }
+                self.advance_iec_visibility();
                 self.sync_iec();
             }
         }
@@ -340,15 +353,21 @@ impl System {
             return;
         };
         let c64_out = self.cia2.port_a_output();
-        let c64_atn = c64_out & 0x08 != 0;
-        let c64_clock = c64_out & 0x10 != 0;
-        let c64_data = c64_out & 0x20 != 0;
+        // Все три выхода CIA2 проходят через инверторы 7406.
+        let c64_atn = c64_out & 0x08 == 0;
+        let c64_clock = c64_out & 0x10 == 0;
+        let c64_data = c64_out & 0x20 == 0;
 
         let ddrb = drive.via1().ddr_b();
         let orb = drive.via1().port_b_output();
-        let drive_data = !(ddrb & 0x02 != 0 && orb & 0x02 == 0);
-        let drive_clock = !(ddrb & 0x08 != 0 && orb & 0x08 == 0);
-        let drive_atn = !(ddrb & 0x10 != 0 && orb & 0x10 == 0);
+        // 7406/gate array: PB1=1 тянет DATA низко, PB4=0 подтверждает
+        // активный ATN. Незадействованный вход VIA имеет подтяжку вверх.
+        let data_out = (ddrb & 0x02 == 0) || (orb & 0x02 != 0);
+        let atn_ack = ((ddrb & 0x10 == 0) || (orb & 0x10 == 0)) && !c64_atn;
+        let drive_data = !(data_out || atn_ack);
+        let drive_clock = !(ddrb & 0x08 != 0 && orb & 0x08 != 0);
+        // PB4 — ATNA, не линия ATN; ATN на шине тянет только C64.
+        let drive_atn = true;
 
         let bus = IecBus::resolve(
             c64_atn,
@@ -358,34 +377,58 @@ impl System {
             drive_clock,
             drive_data,
         );
-
+        let c64_view_clock = c64_clock && self.iec_drive_visible_clock;
+        let c64_view_data = c64_data && self.iec_drive_visible_data;
         let joystick = self.joystick.state(JoystickPort::Two) & 0x1F;
         let mut input_a = 0xE0 | joystick;
-        if !bus.clock() {
+        if !c64_view_clock {
             input_a &= !0x40;
         }
-        if !bus.data() {
+        if !c64_view_data {
             input_a &= !0x80;
         }
         self.cia2.set_input_a(input_a);
 
         let mut input_b = 0xFF;
-        if !bus.data() {
+        // VIA1 получает DATA/CLOCK через инверторы: входной бит единичен
+        // при низком уровне IEC.
+        if bus.data() {
             input_b &= !0x01;
         }
-        if !bus.clock() {
+        if bus.clock() {
             input_b &= !0x04;
         }
-        if !bus.atn() {
+        // PB7 — инвертированный вход ATN.
+        if bus.atn() {
             input_b &= !0x80;
         }
         input_b &= !0x60; // device 8: перемычки 00
         drive.via1_mut().set_input_b(input_b);
+        // В 1541 ATN заведён на CA1; DOS включает IER bit1 ($82).
         drive.via1_mut().set_ca1(!bus.atn());
+    }
+
+    fn advance_iec_visibility(&mut self) {
+        let Some(drive) = self.drive.as_ref() else {
+            return;
+        };
+        self.iec_drive_visible_clock = self.iec_drive_prev_clock;
+        self.iec_drive_visible_data = self.iec_drive_prev_data;
+        let ddrb = drive.via1().ddr_b();
+        let orb = drive.via1().port_b_output();
+        let c64_atn = self.cia2.port_a_output() & 0x08 == 0;
+        self.iec_drive_prev_data =
+            !((ddrb & 0x02 != 0 && orb & 0x02 != 0)
+                || (ddrb & 0x10 != 0 && orb & 0x10 == 0 && !c64_atn));
+        self.iec_drive_prev_clock = !(ddrb & 0x08 != 0 && orb & 0x08 != 0);
     }
 
     pub fn cia1(&self) -> &Cia {
         &self.cia1
+    }
+
+    pub fn cia2(&self) -> &Cia {
+        &self.cia2
     }
 
     pub fn cia1_mut(&mut self) -> &mut Cia {
