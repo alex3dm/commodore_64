@@ -39,6 +39,15 @@ fn pc_breakpoint_stops_execution() {
 }
 
 #[test]
+fn pc_breakpoint_on_last_allowed_cycle_is_reported() {
+    let mut system = System::new(fake_roms_with_program(&[0xEA, 0xEA]));
+    system.set_pc_breakpoint(Some(0xE002));
+    // На третьем такте CPU выбирает второй NOP и PC становится $E002
+    // ровно на границе лимита.
+    assert_eq!(system.run_until_break(3), BreakReason::Pc(0xE002));
+}
+
+#[test]
 fn raster_breakpoint_and_cycle_limit_work() {
     let mut system = System::new(fake_roms_with_program(&[0x4C, 0x00, 0xE0]));
     system.set_raster_breakpoint(Some(5));

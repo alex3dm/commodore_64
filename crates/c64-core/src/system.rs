@@ -232,26 +232,23 @@ impl System {
     }
 
     /// Выполняет такты, пока не совпадёт PC/растр или не кончится лимит.
-    /// Первый такт не проверяется, чтобы не остановиться на текущем PC.
+    /// Проверка идёт после каждого такта, включая последний разрешённый.
     pub fn run_until_break(&mut self, max_cycles: u64) -> BreakReason {
         let start = self.cycles;
-        let mut first = true;
 
         while self.cycles - start < max_cycles {
-            if !first {
-                if let Some(pc) = self.pc_breakpoint {
-                    if self.cpu.pc() == pc {
-                        return BreakReason::Pc(pc);
-                    }
-                }
-                if let Some(raster) = self.raster_breakpoint {
-                    if self.vic.raster() == raster {
-                        return BreakReason::Raster(raster);
-                    }
+            self.tick();
+
+            if let Some(pc) = self.pc_breakpoint {
+                if self.cpu.pc() == pc {
+                    return BreakReason::Pc(pc);
                 }
             }
-            self.tick();
-            first = false;
+            if let Some(raster) = self.raster_breakpoint {
+                if self.vic.raster() == raster {
+                    return BreakReason::Raster(raster);
+                }
+            }
         }
 
         BreakReason::CycleLimit

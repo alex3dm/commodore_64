@@ -135,7 +135,7 @@ fn write_memory<W: Write>(
     for offset in (0..len).step_by(16) {
         let start = addr.wrapping_add(offset as u16);
         write!(out, "{start:04X}:")?;
-        for index in 0..16 {
+        for index in 0..(len - offset).min(16) {
             let address = start.wrapping_add(index as u16);
             write!(out, " {:02X}", ram[address as usize])?;
         }
@@ -191,6 +191,20 @@ mod tests {
         out.clear();
         execute(&mut system, "bogus", &mut out).unwrap();
         assert!(String::from_utf8_lossy(&out).contains("неизвестная команда"));
+    }
+
+    #[test]
+    fn monitor_memory_honors_exact_length() {
+        let mut system = System::new(fake_roms());
+        let mut out = Vec::new();
+        execute(&mut system, "m E000 4", &mut out).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let line = text.lines().next().unwrap();
+        assert_eq!(
+            line.split_whitespace().count(),
+            5,
+            "адрес и ровно 4 байта: {line}"
+        );
     }
 
     #[test]
