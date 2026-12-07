@@ -1,0 +1,77 @@
+# Игры для приёмки M8
+
+Образы игр не входят в репозиторий. Этот каталог игнорируется git,
+кроме самого `README.md`. Файлы можно положить сюда или передать
+абсолютными путями через `--disk`.
+
+## Состав
+
+| Игра | Файл(ы) | Статус |
+|------|---------|--------|
+| The Last Ninja 2 | `Last Ninja 2 - Disk Number 1.d64`, `...2.d64` | есть |
+| Maniac Mansion | `MANIACD0.D64`, `MANIACD1.D64` | есть |
+| Pirates! | `PIRATES!.D64` | есть |
+| Impossible Mission | `IMPMIS1.D64` | есть |
+| Paradroid | `Paradroid (1985)(Graftgold)[cr REM][t +8 REM][a][Docs].d64` | есть |
+| Elite | `ELITE-D.D64` | есть |
+| Uridium | `URIDIUM1.D64` или `Uridium (1986)(Hewson)[cr REM][t +7 REM][a3][Docs].d64` | есть |
+| Wizball | `Wizball.d64` | есть (`WIZBALL.T64` — лента, не используется) |
+| Turrican II | `TURRI2D0.D64`, `TURRI2D1.D64` | есть |
+| IK+ | `IKPLUS.D64` | есть |
+
+Для Wizball используется `Wizball.d64`; `WIZBALL.T64` — лента, эмулятор
+её не грузит. Maniac Mansion — двухдисковый: `MANIACD0.D64` и
+`MANIACD1.D64`.
+
+## Запуск
+
+Одна игра:
+
+```bash
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/ELITE-D.D64"
+```
+
+В окне C64:
+
+```text
+LOAD"*",8,1
+RUN
+```
+
+(Если у релиза свой загрузчик, следуйте его экрану.)
+
+Два диска (Last Ninja 2, Turrican II):
+
+```bash
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/Last Ninja 2 - Disk Number 1.d64" \
+  --disk "games/Last Ninja 2 - Disk Number 2.d64" \
+  --save-disk saves/ln2-1.d64 --save-disk saves/ln2-2.d64
+```
+
+F11 переключает диски; F11 во время записи отклоняется.
+
+Pirates! сохраняет на отдельный диск. Сначала создайте пустой диск:
+
+```bash
+cargo run --release -p c64-app -- --roms roms --headless --frames 0 \
+  --save-disk saves/pirates-save.d64
+```
+
+Затем запустите игру с двумя дисками:
+
+```bash
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/PIRATES!.D64" --disk saves/pirates-save.d64 \
+  --save-disk saves/pirates-work.d64
+```
+
+Исходные D64 не изменяются; рабочие копии — в `saves/` или по явным
+`--save-disk`. Перед сменой диска F11 сохраняет текущую копию.
+
+## Приёмка
+
+Для каждой игры проверяются: загрузка, титульный экран, музыка,
+управление, 10 минут без падений, 50 кадров/с. Результаты можно
+записывать в матрицу приёмки (будет добавлена в M8).
