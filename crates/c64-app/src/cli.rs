@@ -20,6 +20,7 @@ pub struct CliConfig {
     pub dump_dir: Option<PathBuf>,
     pub trace: Option<usize>,
     pub monitor: bool,
+    pub fullscreen: bool,
     pub disks: Vec<PathBuf>,
     pub save_disks: Vec<PathBuf>,
 }
@@ -35,6 +36,7 @@ pub enum CliError {
     ConflictingProgram,
     TraceNeedsDump,
     ConflictingMode,
+    FullscreenNeedsWindow,
     TooManySaveDisks,
 }
 
@@ -62,6 +64,9 @@ impl std::fmt::Display for CliError {
             CliError::ConflictingMode => {
                 write!(f, "нельзя одновременно --headless и --monitor")
             }
+            CliError::FullscreenNeedsWindow => {
+                write!(f, "полноэкранный режим недоступен с --headless или --monitor")
+            }
             CliError::TooManySaveDisks => {
                 write!(f, "задано больше --save-disk, чем --disk")
             }
@@ -87,6 +92,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         dump_dir: None,
         trace: None,
         monitor: false,
+        fullscreen: false,
         disks: Vec::new(),
         save_disks: Vec::new(),
     };
@@ -98,6 +104,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
             "--demo-tune" => config.demo_tune = true,
             "--demo-cart" => config.demo_cart = true,
             "--monitor" => config.monitor = true,
+            "--fullscreen" => config.fullscreen = true,
             "--disk" => {
                 let value = args
                     .next()
@@ -190,6 +197,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
     if config.monitor && config.headless {
         return Err(CliError::ConflictingMode);
     }
+    if config.fullscreen && (config.headless || config.monitor) {
+        return Err(CliError::FullscreenNeedsWindow);
+    }
     if !config.disks.is_empty() && config.save_disks.len() > config.disks.len() {
         return Err(CliError::TooManySaveDisks);
     }
@@ -224,6 +234,7 @@ mod tests {
         assert_eq!(cfg.dump_dir, None);
         assert_eq!(cfg.trace, None);
         assert!(!cfg.monitor);
+        assert!(!cfg.fullscreen);
         assert!(cfg.disks.is_empty());
         assert!(cfg.save_disks.is_empty());
     }
@@ -274,6 +285,30 @@ mod tests {
     #[test]
     fn monitor_is_parsed() {
         assert!(parse_args([String::from("--monitor")]).unwrap().monitor);
+    }
+
+    #[test]
+    fn fullscreen_is_parsed() {
+        let cfg = parse_args([String::from("--fullscreen")]).unwrap();
+        assert!(cfg.fullscreen);
+    }
+
+    #[test]
+    fn fullscreen_with_headless_is_an_error() {
+        let args = ["--fullscreen", "--headless"].map(String::from);
+        assert_eq!(
+            parse_args(args).unwrap_err(),
+            CliError::FullscreenNeedsWindow
+        );
+    }
+
+    #[test]
+    fn fullscreen_with_monitor_is_an_error() {
+        let args = ["--fullscreen", "--monitor"].map(String::from);
+        assert_eq!(
+            parse_args(args).unwrap_err(),
+            CliError::FullscreenNeedsWindow
+        );
     }
 
     #[test]

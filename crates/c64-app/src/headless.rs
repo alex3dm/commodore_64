@@ -161,6 +161,7 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
+            fullscreen: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };
@@ -193,6 +194,7 @@ mod tests {
             dump_dir: Some(out.clone()),
             trace: Some(32),
             monitor: false,
+            fullscreen: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };
@@ -231,6 +233,7 @@ mod tests {
             dump_dir: None,
             trace: None,
             monitor: false,
+            fullscreen: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };

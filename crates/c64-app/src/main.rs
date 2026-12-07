@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE]... [--save-disk FILE]... [--dump-dir DIR] [--trace N] [--monitor]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--fullscreen] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE]... [--save-disk FILE]... [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
