@@ -121,6 +121,12 @@ impl App {
         window.set_fullscreen(fullscreen);
     }
 
+    fn in_fullscreen(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.fullscreen().is_some())
+    }
+
     fn exit_fullscreen(&self) -> bool {
         let Some(window) = &self.window else {
             return false;
@@ -213,17 +219,33 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.logical_key == Key::Named(NamedKey::Escape) {
-                    if event.state == ElementState::Pressed && !self.exit_fullscreen() {
-                        self.finish(event_loop);
+                    match esc_action(
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                        self.in_fullscreen(),
+                    ) {
+                        EscAction::ExitFullscreen => {
+                            self.exit_fullscreen();
+                        }
+                        EscAction::Close => self.finish(event_loop),
+                        EscAction::Ignore => {}
                     }
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if is_fullscreen_toggle(code, self.command) {
-                        if event.state == ElementState::Pressed && !event.repeat {
-                            self.toggle_fullscreen();
+                        match enter_action(
+                            self.command,
+                            event.state == ElementState::Pressed,
+                            event.repeat,
+                        ) {
+                            EnterAction::Toggle => {
+                                self.toggle_fullscreen();
+                                return;
+                            }
+                            EnterAction::Ignore => return,
+                            EnterAction::Pass => {}
                         }
-                        return;
                     }
                     if code == KeyCode::F11 {
                         if event.state == ElementState::Pressed && !event.repeat {
@@ -317,6 +339,42 @@ fn is_fullscreen_toggle(code: KeyCode, command: bool) -> bool {
     command && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EnterAction {
+    Toggle,
+    Ignore,
+    Pass,
+}
+
+fn enter_action(command: bool, pressed: bool, repeat: bool) -> EnterAction {
+    if command && pressed {
+        if repeat {
+            EnterAction::Ignore
+        } else {
+            EnterAction::Toggle
+        }
+    } else {
+        EnterAction::Pass
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EscAction {
+    ExitFullscreen,
+    Close,
+    Ignore,
+}
+
+fn esc_action(pressed: bool, repeat: bool, fullscreen: bool) -> EscAction {
+    if !pressed || repeat {
+        EscAction::Ignore
+    } else if fullscreen {
+        EscAction::ExitFullscreen
+    } else {
+        EscAction::Close
+    }
+}
+
 fn render_scaled(fb: &Framebuffer, width: usize, height: usize) -> Vec<u32> {
     if width == 0 || height == 0 {
         return Vec::new();
@@ -389,7 +447,36 @@ mod tests {
     fn render_scaled_handles_tiny_surfaces() {
         let fb = solid_fb(0x00FF_FFFF);
         assert!(render_scaled(&fb, 0, 0).is_empty());
-        assert_eq!(render_scaled(&fb, 1, 1).len(), 1);
+        let tiny = render_scaled(&fb, 1, 1);
+        assert_eq!(tiny.len(), 1);
+        assert_eq!(tiny[0], 0x00FF_FFFF);
+    }
+
+    #[test]
+    fn render_scaled_one_to_one_preserves_pattern() {
+        let mut fb = Framebuffer::new();
+        for y in 0..fb.height() {
+            for x in 0..fb.width() {
+                fb.set(x, y, ((x as u32) << 8) | y as u32);
+            }
+        }
+        let out = render_scaled(&fb, 384, 272);
+        assert_eq!(out.len(), 384 * 272);
+        assert_eq!(out[0], fb.get(0, 0));
+        assert_eq!(out[383], fb.get(383, 0));
+        assert_eq!(out[271 * 384], fb.get(0, 271));
+        assert_eq!(out[271 * 384 + 383], fb.get(383, 271));
+        assert_eq!(out[100 * 384 + 200], fb.get(200, 100));
+    }
+
+    #[test]
+    fn render_scaled_16_9_has_198_pixel_side_bars() {
+        let fb = solid_fb(0x0012_3456);
+        let out = render_scaled(&fb, 1920, 1080);
+        assert_eq!(out[197], 0, "левое поле");
+        assert_eq!(out[198], 0x0012_3456, "первый столбец кадра");
+        assert_eq!(out[1721], 0x0012_3456, "последний столбец кадра");
+        assert_eq!(out[1722], 0, "правое поле");
     }
 
     #[test]
@@ -398,5 +485,24 @@ mod tests {
         assert!(is_fullscreen_toggle(KeyCode::NumpadEnter, true));
         assert!(!is_fullscreen_toggle(KeyCode::Enter, false));
         assert!(!is_fullscreen_toggle(KeyCode::KeyA, true));
+    }
+
+    #[test]
+    fn enter_action_swallows_only_the_command_press() {
+        assert_eq!(enter_action(true, true, false), EnterAction::Toggle);
+        assert_eq!(enter_action(true, true, true), EnterAction::Ignore);
+        assert_eq!(enter_action(true, false, false), EnterAction::Pass);
+        assert_eq!(enter_action(false, true, false), EnterAction::Pass);
+        assert_eq!(enter_action(false, false, false), EnterAction::Pass);
+    }
+
+    #[test]
+    fn esc_action_requires_a_fresh_press() {
+        assert_eq!(esc_action(true, false, true), EscAction::ExitFullscreen);
+        assert_eq!(esc_action(true, false, false), EscAction::Close);
+        assert_eq!(esc_action(true, true, true), EscAction::Ignore);
+        assert_eq!(esc_action(true, true, false), EscAction::Ignore);
+        assert_eq!(esc_action(false, false, true), EscAction::Ignore);
+        assert_eq!(esc_action(false, false, false), EscAction::Ignore);
     }
 }

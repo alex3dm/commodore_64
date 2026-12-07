@@ -232,7 +232,7 @@ cargo run -p c64-app -- --roms roms --headless --demo-tune --frames 250 --wav de
 cargo test --locked
 ```
 
-Tracked-suite: 310 тестов. Ручная game-проба в него не входит. Для
+Tracked-suite: 322 теста. Ручная game-проба в него не входит. Для
 интеграционного теста процессора один раз скачайте эталонный набор
 Klaus Dormann (GPL-3.0, в репозиторий не входит):
 
