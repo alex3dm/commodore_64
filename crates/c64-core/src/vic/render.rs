@@ -134,7 +134,10 @@ fn render_text_pixel(
         .wrapping_add(code as u16 * 8)
         .wrapping_add(line_in_char);
     let char_offset = char_addr.wrapping_sub(bus.bank_base) & 0x3FFF;
-    let glyph = if (0x1000..0x2000).contains(&char_offset) {
+    // CHARGEN виден VIC только в банках 0 ($1000) и 2 ($9000). В банках
+    // 1 и 3 по этому адресу лежит RAM, где игры держат свой шрифт.
+    let chargen_visible = matches!(bus.bank_base, 0x0000 | 0x8000);
+    let glyph = if chargen_visible && (0x1000..0x2000).contains(&char_offset) {
         bus.chargen[((char_offset - 0x1000) & 0x0FFF) as usize]
     } else {
         bus.ram[(char_addr as usize) & 0xFFFF]

@@ -292,16 +292,20 @@ mod tests {
     }
 
     #[test]
-    fn chargen_is_visible_in_all_vic_banks() {
+    fn chargen_visibility_depends_on_vic_bank() {
         for bank in 0u16..4 {
-            let bank_base = bank << 14;
+            let bank_base = (bank << 14) as usize;
             let mut ram = [0u8; 65536];
             let mut color_ram = [0u8; 1024];
             let mut chargen = [0u8; 4096];
-            ram[bank_base as usize + 0x0400 + 80] = 1;
+            ram[bank_base + 0x0400 + 80] = 1;
             color_ram[80] = 1;
-            for byte in &mut chargen[8..16] {
-                *byte = 0xFF;
+            if bank == 0 || bank == 2 {
+                // В банках 0 и 2 VIC видит CHARGEN.
+                chargen[8..16].fill(0xFF);
+            } else {
+                // В банках 1 и 3 по этому адресу RAM с кастомным шрифтом.
+                ram[bank_base + 0x1000 + 8..bank_base + 0x1000 + 16].fill(0xFF);
             }
 
             let mut vic = Vic::new();
@@ -314,7 +318,7 @@ mod tests {
                 ram: &ram,
                 color_ram: &color_ram,
                 chargen: &chargen,
-                bank_base,
+                bank_base: bank << 14,
             };
 
             for _ in 0..(63 * 67 + 1) {
@@ -324,7 +328,7 @@ mod tests {
             assert_eq!(
                 vic.framebuffer().get(32, 51),
                 0x00FF_FFFF,
-                "CHARGEN в банке {bank}"
+                "шрифт в VIC-банке {bank}"
             );
         }
     }
