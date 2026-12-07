@@ -4,7 +4,7 @@
 
 ## Методика
 
-- `cargo test --locked` — полный tracked-suite (308 тестов).
+- `cargo test --locked` — полный tracked-suite (310 тестов, 1 ignored).
 - Headless-проба `crates/c64-core/tests/game_probe.rs` (untracked, не входит
   в suite): `LOAD"*",8,1`, ожидание `READY.`, `RUN`, затем N кадров.
   Запуск:
@@ -27,18 +27,21 @@
 | Uridium | `URIDIUM1.D64` | + (интро) | ожидает | ожидает | ожидает | ожидает | ожидает | headless: `PROUDLY PRESENTS` |
 | Wizball | `Wizball.d64` | + (интро) | ожидает GUI | ожидает | ожидает | ожидает | ожидает | headless: REMEMBER intro |
 | Turrican II | 2 × D64 | + (интро, диск 1) | ожидает GUI | ожидает | ожидает | ожидает | ожидает | headless: Hotline intro; F11/диск 2 ожидает |
-| IK+ | `IKPLUS.D64` | + | + (`200`) | ожидает | ожидает | ожидает | ожидает | headless: титульный экран |
+| IK+ | `IKPLUS.D64` | + | + (`200`, trainer) | ожидает | ожидает | ожидает | ожидает | после VIC-фикса читается `PRESS F5 FOR MUSIC...` |
 
 ## Исправлено при подготовке M8
 
 - VIC-II: raster-координаты отделены от framebuffer (`RASTER_CROP_TOP`),
   строка/линия глифа считаются от первого badline; boot-текст больше не
-  двоится. Регрессионные тесты в `vic_visual.rs` и `vic/*`.
+  двоится. CHARGEN виден только в VIC-банках 0/2, в банках 1/3 — RAM
+  (кастомный шрифт IK+). Регрессионные тесты в `vic_visual.rs` и `vic/*`.
 - PLA: при `$01=$30` и `$34` (LORAM=0, HIRAM=0) `$D000-$DFFF` — RAM;
   CHAREN игнорируется. Это разблокировало загрузчик Elite.
 - D64: стёртые (`$00`) и DEL (`$80`) записи каталога не обрывают листинг
   и не проверяются как файлы; образы с такими записями (Impossible Mission)
   открываются.
+- Ввод: Shift+8 печатает `*`, Shift+= `+`, Shift+; `:`, Shift+2 `@`
+  (физический Shift на C64 гасится для отдельных не-shift клавиш).
 
 ## Блокеры и следующие шаги
 
