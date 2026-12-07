@@ -13,7 +13,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::audio::AudioOutput;
 use crate::cli::CliConfig;
@@ -47,6 +47,7 @@ pub fn run_window(config: CliConfig, system: System, disks: DiskSet) -> Result<(
         next_frame: Instant::now(),
         error: None,
         shift: false,
+        command: false,
         tracker: KeyTracker::new(),
         joystick_mode: false,
         audio,
@@ -71,6 +72,7 @@ struct App {
     next_frame: Instant,
     error: Option<String>,
     shift: bool,
+    command: bool,
     tracker: KeyTracker,
     joystick_mode: bool,
     audio: Option<AudioOutput>,
@@ -105,6 +107,30 @@ impl App {
             audio.queue().push_mono(&self.audio_samples);
         }
         self.audio_samples.clear();
+    }
+
+    fn toggle_fullscreen(&self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let fullscreen = if window.fullscreen().is_some() {
+            None
+        } else {
+            Some(Fullscreen::Borderless(None))
+        };
+        window.set_fullscreen(fullscreen);
+    }
+
+    fn exit_fullscreen(&self) -> bool {
+        let Some(window) = &self.window else {
+            return false;
+        };
+        if window.fullscreen().is_some() {
+            window.set_fullscreen(None);
+            true
+        } else {
+            false
+        }
     }
 
     fn present_frame(&mut self) -> Result<(), String> {
@@ -156,6 +182,9 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        if self.config.fullscreen {
+            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
         let surface = match Surface::new(&self.context, window.clone()) {
             Ok(surface) => surface,
             Err(error) => {
@@ -180,15 +209,22 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => self.finish(event_loop),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.shift = modifiers.state().contains(ModifiersState::SHIFT);
+                self.command = modifiers.state().contains(ModifiersState::SUPER);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.logical_key == Key::Named(NamedKey::Escape) {
-                    if event.state == ElementState::Pressed {
+                    if event.state == ElementState::Pressed && !self.exit_fullscreen() {
                         self.finish(event_loop);
                     }
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if is_fullscreen_toggle(code, self.command) {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            self.toggle_fullscreen();
+                        }
+                        return;
+                    }
                     if code == KeyCode::F11 {
                         if event.state == ElementState::Pressed && !event.repeat {
                             match self.disks.swap_next(&mut self.system) {
@@ -234,6 +270,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
+            WindowEvent::Resized(_) => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             _ => {}
         }
     }
@@ -270,6 +311,10 @@ impl ApplicationHandler for App {
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
+}
+
+fn is_fullscreen_toggle(code: KeyCode, command: bool) -> bool {
+    command && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
 }
 
 fn render_scaled(fb: &Framebuffer, width: usize, height: usize) -> Vec<u32> {
@@ -345,5 +390,13 @@ mod tests {
         let fb = solid_fb(0x00FF_FFFF);
         assert!(render_scaled(&fb, 0, 0).is_empty());
         assert_eq!(render_scaled(&fb, 1, 1).len(), 1);
+    }
+
+    #[test]
+    fn fullscreen_toggle_is_command_enter_only() {
+        assert!(is_fullscreen_toggle(KeyCode::Enter, true));
+        assert!(is_fullscreen_toggle(KeyCode::NumpadEnter, true));
+        assert!(!is_fullscreen_toggle(KeyCode::Enter, false));
+        assert!(!is_fullscreen_toggle(KeyCode::KeyA, true));
     }
 }
