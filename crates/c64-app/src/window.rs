@@ -116,7 +116,11 @@ impl App {
             return Ok(());
         };
 
-        let pixels = scale_framebuffer(self.system.framebuffer(), self.config.scale);
+        let pixels = render_scaled(
+            self.system.framebuffer(),
+            size.width as usize,
+            size.height as usize,
+        );
         let surface = self.surface.as_mut().ok_or("surface ещё не создан")?;
         surface
             .resize(width, height)
@@ -268,19 +272,78 @@ impl ApplicationHandler for App {
     }
 }
 
-fn scale_framebuffer(fb: &Framebuffer, scale: u32) -> Vec<u32> {
-    let scale = scale as usize;
-    let width = fb.width() * scale;
-    let mut out = vec![0; width * fb.height() * scale];
-    for y in 0..fb.height() {
-        for x in 0..fb.width() {
-            let rgb = fb.get(x, y);
-            for dy in 0..scale {
-                for dx in 0..scale {
-                    out[(y * scale + dy) * width + x * scale + dx] = rgb;
-                }
-            }
+fn render_scaled(fb: &Framebuffer, width: usize, height: usize) -> Vec<u32> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let scale = (width as f64 / fb.width() as f64)
+        .min(height as f64 / fb.height() as f64);
+    let dst_w = ((fb.width() as f64 * scale) as usize).clamp(1, width);
+    let dst_h = ((fb.height() as f64 * scale) as usize).clamp(1, height);
+    let x_off = (width - dst_w) / 2;
+    let y_off = (height - dst_h) / 2;
+    let mut out = vec![0; width * height];
+    for dy in 0..dst_h {
+        let sy = dy * fb.height() / dst_h;
+        for dx in 0..dst_w {
+            let sx = dx * fb.width() / dst_w;
+            out[(y_off + dy) * width + x_off + dx] = fb.get(sx, sy);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_fb(color: u32) -> Framebuffer {
+        let mut fb = Framebuffer::new();
+        for y in 0..fb.height() {
+            for x in 0..fb.width() {
+                fb.set(x, y, color);
+            }
+        }
+        fb
+    }
+
+    #[test]
+    fn render_scaled_letterboxes_wide_surface() {
+        let fb = solid_fb(0x0011_2233);
+        let out = render_scaled(&fb, 800, 600);
+        assert_eq!(out.len(), 800 * 600);
+        assert_eq!(out[16 * 800 + 400], 0, "верхнее поле");
+        assert_eq!(out[17 * 800 + 400], 0x0011_2233, "первая строка кадра");
+        assert_eq!(out[583 * 800 + 400], 0, "нижнее поле");
+    }
+
+    #[test]
+    fn render_scaled_exact_double_uses_corners() {
+        let mut fb = Framebuffer::new();
+        fb.set(0, 0, 0x0001_0203);
+        fb.set(fb.width() - 1, 0, 0x0004_0506);
+        fb.set(0, fb.height() - 1, 0x0007_0809);
+        fb.set(fb.width() - 1, fb.height() - 1, 0x000A_0B0C);
+        let out = render_scaled(&fb, 768, 544);
+        assert_eq!(out[0], 0x0001_0203);
+        assert_eq!(out[1], 0x0001_0203);
+        assert_eq!(out[767], 0x0004_0506);
+        assert_eq!(out[543 * 768], 0x0007_0809);
+        assert_eq!(out[543 * 768 + 767], 0x000A_0B0C);
+    }
+
+    #[test]
+    fn render_scaled_pillarboxes_wide_surface() {
+        let fb = solid_fb(0x00AA_BBCC);
+        let out = render_scaled(&fb, 1000, 400);
+        assert_eq!(out[200 * 1000 + 217], 0, "левое поле");
+        assert_eq!(out[200 * 1000 + 218], 0x00AA_BBCC, "первый столбец кадра");
+    }
+
+    #[test]
+    fn render_scaled_handles_tiny_surfaces() {
+        let fb = solid_fb(0x00FF_FFFF);
+        assert!(render_scaled(&fb, 0, 0).is_empty());
+        assert_eq!(render_scaled(&fb, 1, 1).len(), 1);
+    }
 }
