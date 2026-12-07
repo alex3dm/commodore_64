@@ -1,6 +1,6 @@
 //! Маппинг физических клавиш Mac в клавиши C64.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use c64_core::joystick::{JoystickButton, JoystickPort};
 use c64_core::keyboard::{Key, Keyboard};
@@ -88,6 +88,16 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
     }
 }
 
+/// Клавиши Mac, которым на C64 соответствует отдельная не-shift клавиша.
+/// Физический Shift для них нужно погасить: иначе KERNAL увидит Shift+клавиша
+/// и напечатает другой символ (`Shift+8` даёт `@` вместо `*`).
+fn suppresses_physical_shift(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Digit2 | KeyCode::Digit8 | KeyCode::Equal | KeyCode::Semicolon
+    )
+}
+
 /// Учёт нажатых физических клавиш.
 ///
 /// Хранит маппинг, выбранный в момент нажатия: отпускание клавиши не зависит
@@ -98,6 +108,7 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
 pub struct KeyTracker {
     held: HashMap<KeyCode, &'static [Key]>,
     counts: HashMap<Key, u32>,
+    suppressed_shift: HashSet<KeyCode>,
 }
 
 impl KeyTracker {
@@ -117,6 +128,13 @@ impl KeyTracker {
         }
         self.held.insert(code, keys);
 
+        let suppress = shift && suppresses_physical_shift(code);
+        if suppress {
+            keyboard.set_key(Key::ShiftLeft, false);
+            keyboard.set_key(Key::ShiftRight, false);
+            self.suppressed_shift.insert(code);
+        }
+
         for &key in keys {
             let count = self.counts.entry(key).or_insert(0);
             *count += 1;
@@ -134,12 +152,14 @@ impl KeyTracker {
             }
         }
         self.counts.clear();
+        self.suppressed_shift.clear();
     }
 
     pub fn release(&mut self, code: KeyCode, keyboard: &mut Keyboard) {
         let Some(keys) = self.held.remove(&code) else {
             return;
         };
+        let suppressed = self.suppressed_shift.remove(&code);
 
         for key in keys {
             let Some(count) = self.counts.get_mut(key) else {
@@ -150,6 +170,17 @@ impl KeyTracker {
             if released {
                 self.counts.remove(key);
                 keyboard.set_key(*key, false);
+            }
+        }
+
+        // Если физический Shift всё ещё удерживается, вернуть его на C64
+        // после отпускания клавиши, для которой он был погашен.
+        if suppressed {
+            if self.counts.get(&Key::ShiftLeft).copied().unwrap_or(0) > 0 {
+                keyboard.set_key(Key::ShiftLeft, true);
+            }
+            if self.counts.get(&Key::ShiftRight).copied().unwrap_or(0) > 0 {
+                keyboard.set_key(Key::ShiftRight, true);
             }
         }
     }
@@ -268,6 +299,41 @@ mod tests {
 
         tracker.release(KeyCode::ShiftLeft, &mut keyboard);
         assert_eq!(keyboard.rows(0xFF), 0xFF);
+    }
+
+    #[test]
+    fn dedicated_symbol_keys_suppress_physical_shift() {
+        // (клавиша Mac, строка C64-клавиши, которую она должна нажать)
+        let cases = [
+            (KeyCode::Digit2, 6),    // At
+            (KeyCode::Digit8, 1),    // Star
+            (KeyCode::Equal, 0),     // Plus
+            (KeyCode::Semicolon, 5), // Colon
+        ];
+        for (code, row) in cases {
+            let mut tracker = KeyTracker::new();
+            let mut keyboard = Keyboard::new();
+            tracker.press(KeyCode::ShiftLeft, false, &mut keyboard);
+            tracker.press(code, true, &mut keyboard);
+            assert_eq!(keyboard.rows(0xFF), !(1 << row), "{code:?}");
+            tracker.release(code, &mut keyboard);
+            assert_eq!(
+                keyboard.rows(0xFF),
+                !(1 << 7),
+                "{code:?}: физический Shift должен вернуться"
+            );
+            tracker.release(KeyCode::ShiftLeft, &mut keyboard);
+            assert_eq!(keyboard.rows(0xFF), 0xFF);
+        }
+    }
+
+    #[test]
+    fn uppercase_keeps_physical_shift() {
+        let mut tracker = KeyTracker::new();
+        let mut keyboard = Keyboard::new();
+        tracker.press(KeyCode::ShiftLeft, false, &mut keyboard);
+        tracker.press(KeyCode::KeyA, true, &mut keyboard);
+        assert_eq!(keyboard.rows(0xFF), !((1 << 7) | (1 << 2)));
     }
 
     #[test]
