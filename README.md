@@ -61,7 +61,9 @@ F11 переключает диски по кругу. Во время запи�
 
 ## Клавиатура
 
-- Esc — закрыть окно.
+- Esc — закрыть окно; в fullscreen первое нажатие выходит из него,
+  второе закрывает окно.
+- Cmd+Enter — войти в borderless fullscreen и выйти обратно.
 - Стрелки — курсор C64 (Up/Left с Shift, как на C64).
 - F1/F3/F5/F7 — функциональные клавиши; F2/F4/F6/F8 — Shift-версии.
 - F9 — RUN/STOP.
@@ -201,6 +203,16 @@ cargo run -p c64-app -- --roms roms
 cargo build --release
 cargo run --release -p c64-app -- --roms roms --disk "games/ELITE-D.D64"
 ```
+
+Запуск сразу в полноэкранном режиме:
+
+```bash
+cargo run --release -p c64-app -- --roms roms --fullscreen
+```
+
+В fullscreen кадр 384×272 вписывается в экран с сохранением пропорций;
+поля чёрные, картинка не растягивается. `--scale` задаёт только размер
+обычного окна. Cmd+Enter переключает режим, Esc выходит из fullscreen.
 
 Headless-режим (без окна) выполняет кадры и пишет PPM-скриншот;
 с `--wav` сохраняется звук, с `--dump-dir` — отладочные файлы:
