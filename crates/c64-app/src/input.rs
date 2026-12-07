@@ -36,6 +36,7 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
         KeyY => &[Key::Y],
         KeyZ => &[Key::Z],
 
+        Digit0 if shift => &[Key::ShiftLeft, Key::Num9], // )
         Digit0 => &[Key::Num0],
         Digit1 => &[Key::Num1],
         Digit2 if shift => &[Key::At],
@@ -47,6 +48,7 @@ pub fn keys_for(code: KeyCode, shift: bool) -> &'static [Key] {
         Digit7 => &[Key::Num7],
         Digit8 if shift => &[Key::Star],
         Digit8 => &[Key::Num8],
+        Digit9 if shift => &[Key::ShiftLeft, Key::Num8], // (
         Digit9 => &[Key::Num9],
 
         Enter => &[Key::Return],
@@ -216,6 +218,14 @@ mod tests {
         assert_eq!(keys_for(KeyCode::Enter, false), &[Key::Return][..]);
         assert_eq!(keys_for(KeyCode::Equal, true), &[Key::Plus][..]);
         assert_eq!(keys_for(KeyCode::Semicolon, true), &[Key::Colon][..]);
+        assert_eq!(
+            keys_for(KeyCode::Digit9, true),
+            &[Key::ShiftLeft, Key::Num8][..]
+        );
+        assert_eq!(
+            keys_for(KeyCode::Digit0, true),
+            &[Key::ShiftLeft, Key::Num9][..]
+        );
         assert_eq!(keys_for(KeyCode::F10, false), &[Key::Restore][..]);
     }
 
