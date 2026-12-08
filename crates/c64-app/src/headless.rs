@@ -162,6 +162,7 @@ mod tests {
             trace: None,
             monitor: false,
             fullscreen: false,
+            no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };
@@ -195,6 +196,7 @@ mod tests {
             trace: Some(32),
             monitor: false,
             fullscreen: false,
+            no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };
@@ -234,6 +236,7 @@ mod tests {
             trace: None,
             monitor: false,
             fullscreen: false,
+            no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
         };

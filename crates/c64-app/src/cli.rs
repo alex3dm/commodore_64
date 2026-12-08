@@ -21,6 +21,7 @@ pub struct CliConfig {
     pub trace: Option<usize>,
     pub monitor: bool,
     pub fullscreen: bool,
+    pub no_warp: bool,
     pub disks: Vec<PathBuf>,
     pub save_disks: Vec<PathBuf>,
 }
@@ -93,6 +94,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         trace: None,
         monitor: false,
         fullscreen: false,
+        no_warp: false,
         disks: Vec::new(),
         save_disks: Vec::new(),
     };
@@ -105,6 +107,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
             "--demo-cart" => config.demo_cart = true,
             "--monitor" => config.monitor = true,
             "--fullscreen" => config.fullscreen = true,
+            "--no-warp" => config.no_warp = true,
             "--disk" => {
                 let value = args
                     .next()
@@ -235,6 +238,7 @@ mod tests {
         assert_eq!(cfg.trace, None);
         assert!(!cfg.monitor);
         assert!(!cfg.fullscreen);
+        assert!(!cfg.no_warp);
         assert!(cfg.disks.is_empty());
         assert!(cfg.save_disks.is_empty());
     }
@@ -285,6 +289,12 @@ mod tests {
     #[test]
     fn monitor_is_parsed() {
         assert!(parse_args([String::from("--monitor")]).unwrap().monitor);
+    }
+
+    #[test]
+    fn no_warp_is_parsed() {
+        let cfg = parse_args([String::from("--no-warp")]).unwrap();
+        assert!(cfg.no_warp);
     }
 
     #[test]
