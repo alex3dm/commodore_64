@@ -22,6 +22,8 @@ use crate::input::KeyTracker;
 
 /// ~50.125 Гц — кадр PAL C64.
 const FRAME_INTERVAL: Duration = Duration::from_micros(19_950);
+/// Сколько эмулированных кадров прогонять за тик, пока работает 1541.
+const WARP_FRAMES: usize = 20;
 /// Ниже этого запаса звука эмуляция догоняет на один кадр.
 const AUDIO_LOW_FRAMES: usize = 48_000 * 30 / 1000;
 /// Выше этого запаса кадр пропускается, чтобы не переполнять буфер.
@@ -99,12 +101,14 @@ impl App {
         event_loop.exit();
     }
 
-    fn run_frame(&mut self) {
+    fn run_frame(&mut self, queue_audio: bool) {
         self.system.run_frame();
         // Звук забираем всегда: иначе внутренняя очередь SID растёт.
         self.system.drain_audio(&mut self.audio_samples);
-        if let Some(audio) = &self.audio {
-            audio.queue().push_mono(&self.audio_samples);
+        if queue_audio {
+            if let Some(audio) = &self.audio {
+                audio.queue().push_mono(&self.audio_samples);
+            }
         }
         self.audio_samples.clear();
     }
@@ -308,30 +312,50 @@ impl ApplicationHandler for App {
 
         let now = Instant::now();
         if now >= self.next_frame {
-            let too_full = self
-                .audio
-                .as_ref()
-                .map(|audio| audio.queue().queued_frames() > AUDIO_HIGH_FRAMES)
-                .unwrap_or(false);
+            let motor = self.system.drive().is_some_and(|drive| drive.motor());
+            let frames = frames_per_tick(motor, !self.config.no_warp);
 
-            if !too_full {
-                self.run_frame();
-                let too_low = self
-                    .audio
-                    .as_ref()
-                    .map(|audio| audio.queue().queued_frames() < AUDIO_LOW_FRAMES)
-                    .unwrap_or(false);
-                if too_low {
-                    self.run_frame();
+            if frames > 1 {
+                for _ in 0..frames {
+                    self.run_frame(false);
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();
+                }
+            } else {
+                let too_full = self
+                    .audio
+                    .as_ref()
+                    .map(|audio| audio.queue().queued_frames() > AUDIO_HIGH_FRAMES)
+                    .unwrap_or(false);
+
+                if !too_full {
+                    self.run_frame(true);
+                    let too_low = self
+                        .audio
+                        .as_ref()
+                        .map(|audio| audio.queue().queued_frames() < AUDIO_LOW_FRAMES)
+                        .unwrap_or(false);
+                    if too_low {
+                        self.run_frame(true);
+                    }
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                 }
             }
             self.next_frame = now + FRAME_INTERVAL;
         }
 
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+fn frames_per_tick(motor: bool, warp_enabled: bool) -> usize {
+    if motor && warp_enabled {
+        WARP_FRAMES
+    } else {
+        1
     }
 }
 
@@ -494,6 +518,14 @@ mod tests {
         assert_eq!(enter_action(true, false, false), EnterAction::Pass);
         assert_eq!(enter_action(false, true, false), EnterAction::Pass);
         assert_eq!(enter_action(false, false, false), EnterAction::Pass);
+    }
+
+    #[test]
+    fn frames_per_tick_warp_only_with_motor_and_enabled() {
+        assert_eq!(frames_per_tick(true, true), WARP_FRAMES);
+        assert_eq!(frames_per_tick(false, true), 1);
+        assert_eq!(frames_per_tick(true, false), 1);
+        assert_eq!(frames_per_tick(false, false), 1);
     }
 
     #[test]
