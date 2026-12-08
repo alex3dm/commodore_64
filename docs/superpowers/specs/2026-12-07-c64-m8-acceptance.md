@@ -4,7 +4,7 @@
 
 ## Методика
 
-- `cargo test --locked` — полный tracked-suite (322 теста).
+- `cargo test --locked` — полный tracked-suite (324 теста).
 - Headless-проба `crates/c64-core/tests/game_probe.rs` (untracked, не входит
   в suite): `LOAD"*",8,1`, ожидание `READY.`, `RUN`, затем N кадров.
   Запуск:
