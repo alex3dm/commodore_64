@@ -1,7 +1,12 @@
 //! Комплексный интерфейсный адаптер MOS 6526.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// Делитель тактов TOD: 10 Гц при 985 248 Гц.
 const TOD_DIVIDER: u32 = 98_525;
+
+/// Ограничитель диагностического лога чтений порта A.
+static CIA_DEBUG_LOGS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Default)]
 struct Timer {
@@ -100,7 +105,20 @@ impl Cia {
 
     pub fn read(&mut self, reg: u8) -> u8 {
         match reg & 0x0F {
-            0x00 => self.port_value(self.pra, self.ddra, self.input_a),
+            0x00 => {
+                let value = self.port_value(self.pra, self.ddra, self.input_a);
+                if self.input_a & 0xE0 == 0xE0
+                    && self.input_a & 0x1F != 0x1F
+                    && std::env::var_os("C64_DEBUG_CIA").is_some()
+                    && CIA_DEBUG_LOGS.fetch_add(1, Ordering::Relaxed) < 200
+                {
+                    eprintln!(
+                        "CIA PA read: input={:02X} ddra={:02X} pra={:02X} -> {:02X}",
+                        self.input_a, self.ddra, self.pra, value
+                    );
+                }
+                value
+            }
             0x01 => self.port_value(self.prb, self.ddrb, self.input_b),
             0x02 => self.ddra,
             0x03 => self.ddrb,
@@ -259,7 +277,10 @@ impl Cia {
     }
 
     fn port_value(&self, data: u8, ddr: u8, input: u8) -> u8 {
-        (data & ddr) | (input & !ddr)
+        // 6526: чтение PR возвращает состояние самих выводов, а не только
+        // выходной регистр. Внешняя нагрузка (джойстик, клавиатура, шина)
+        // может притянуть выходной вывод к нулю.
+        input & (data | !ddr)
     }
 }
 
@@ -413,6 +434,19 @@ mod tests {
         cia.write(0x03, 0x00);
         cia.set_input_b(0x3C);
         assert_eq!(cia.read(0x01), 0x3C);
+    }
+
+    #[test]
+    fn output_pins_reflect_external_low() {
+        let mut cia = Cia::new();
+        cia.write(0x02, 0xFF); // DDRA: все выходы
+        cia.write(0x00, 0xFF); // выходной регистр: высокий уровень
+        cia.set_input_a(0xFE); // джойстик тянет PA0 к земле
+        assert_eq!(cia.read(0x00), 0xFE);
+
+        cia.write(0x00, 0x00); // выходной регистр: низкий уровень
+        cia.set_input_a(0xFF);
+        assert_eq!(cia.read(0x00), 0x00);
     }
 
     #[test]

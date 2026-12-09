@@ -125,6 +125,13 @@ impl App {
         window.set_fullscreen(fullscreen);
     }
 
+    fn update_title(&self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        window.set_title(&window_title(&self.disks.title(), self.joystick_mode));
+    }
+
     fn in_fullscreen(&self) -> bool {
         self.window
             .as_ref()
@@ -178,7 +185,7 @@ impl ApplicationHandler for App {
 
         let scale = self.config.scale;
         let attributes = Window::default_attributes()
-            .with_title(self.disks.title())
+            .with_title(window_title(&self.disks.title(), self.joystick_mode))
             .with_resizable(false)
             .with_inner_size(PhysicalSize::new(
                 FB_WIDTH as u32 * scale,
@@ -255,11 +262,8 @@ impl ApplicationHandler for App {
                         if event.state == ElementState::Pressed && !event.repeat {
                             match self.disks.swap_next(&mut self.system) {
                                 Ok(Some(_)) => {
-                                    let title = self.disks.title();
-                                    if let Some(window) = &self.window {
-                                        window.set_title(&title);
-                                    }
-                                    println!("{title}");
+                                    self.update_title();
+                                    println!("{}", self.disks.title());
                                 }
                                 Ok(None) => println!("подключён один диск"),
                                 Err(error) => eprintln!("диск: {error}"),
@@ -267,11 +271,20 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
-                    if code == KeyCode::F12 {
+                    if is_joystick_toggle(code, self.command) {
                         if event.state == ElementState::Pressed && !event.repeat {
                             self.joystick_mode = !self.joystick_mode;
                             self.tracker.release_all(self.system.keyboard_mut());
                             self.system.joystick_mut().reset();
+                            self.update_title();
+                            println!(
+                                "режим джойстика: {}",
+                                if self.joystick_mode {
+                                    "порт 2 — стрелки + Space; порт 1 — WASD + Tab"
+                                } else {
+                                    "клавиатура"
+                                }
+                            );
                         }
                         return;
                     }
@@ -279,6 +292,9 @@ impl ApplicationHandler for App {
                     let pressed = event.state == ElementState::Pressed;
                     if self.joystick_mode {
                         if let Some((port, button)) = crate::input::joystick_button(code) {
+                            if pressed && std::env::var_os("C64_DEBUG_INPUT").is_some() {
+                                println!("джойстик {port:?}: {button:?}");
+                            }
                             self.system.joystick_mut().set(port, button, pressed);
                             return;
                         }
@@ -361,6 +377,18 @@ fn frames_per_tick(motor: bool, warp_enabled: bool) -> usize {
 
 fn is_fullscreen_toggle(code: KeyCode, command: bool) -> bool {
     command && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter)
+}
+
+fn is_joystick_toggle(code: KeyCode, command: bool) -> bool {
+    code == KeyCode::F12 || (command && code == KeyCode::KeyJ)
+}
+
+fn window_title(disk_title: &str, joystick_mode: bool) -> String {
+    if joystick_mode {
+        format!("{disk_title} — джойстик: порт 2")
+    } else {
+        disk_title.to_string()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -509,6 +537,23 @@ mod tests {
         assert!(is_fullscreen_toggle(KeyCode::NumpadEnter, true));
         assert!(!is_fullscreen_toggle(KeyCode::Enter, false));
         assert!(!is_fullscreen_toggle(KeyCode::KeyA, true));
+    }
+
+    #[test]
+    fn joystick_toggle_is_f12_or_command_j() {
+        assert!(is_joystick_toggle(KeyCode::F12, false));
+        assert!(is_joystick_toggle(KeyCode::KeyJ, true));
+        assert!(!is_joystick_toggle(KeyCode::KeyJ, false));
+        assert!(!is_joystick_toggle(KeyCode::KeyA, true));
+    }
+
+    #[test]
+    fn window_title_marks_active_joystick_mode() {
+        assert_eq!(window_title("PIRATES!.D64", false), "PIRATES!.D64");
+        assert_eq!(
+            window_title("PIRATES!.D64", true),
+            "PIRATES!.D64 — джойстик: порт 2"
+        );
     }
 
     #[test]

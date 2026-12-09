@@ -389,8 +389,9 @@ impl System {
         );
         let c64_view_clock = c64_clock && self.iec_drive_visible_clock;
         let c64_view_data = c64_data && self.iec_drive_visible_data;
-        let joystick = self.joystick.state(JoystickPort::Two) & 0x1F;
-        let mut input_a = 0xE0 | joystick;
+        // Младшие 5 бит PA у CIA2 — не джойстик (он на CIA1 PA), а линии
+        // пользовательского порта; в этой модели они не используются.
+        let mut input_a = 0xE0 | 0x1F;
         if !c64_view_clock {
             input_a &= !0x40;
         }
