@@ -4,7 +4,7 @@ mod border;
 mod render;
 mod sprites;
 
-use crate::framebuffer::Framebuffer;
+use crate::framebuffer::{FB_WIDTH, Framebuffer};
 
 const WRITE_LOG_CAPACITY: usize = 65_536;
 
@@ -49,6 +49,7 @@ pub struct Vic {
     frame_complete: bool,
     frame_count: u64,
     framebuffer: Framebuffer,
+    pub(super) line_foreground: [bool; FB_WIDTH],
     write_log_current: Vec<VicWrite>,
     write_log_previous: Vec<VicWrite>,
 }
@@ -70,6 +71,7 @@ impl Vic {
             frame_complete: false,
             frame_count: 0,
             framebuffer: Framebuffer::new(),
+            line_foreground: [false; FB_WIDTH],
             write_log_current: Vec::with_capacity(WRITE_LOG_CAPACITY),
             write_log_previous: Vec::with_capacity(WRITE_LOG_CAPACITY),
         }
@@ -90,6 +92,7 @@ impl Vic {
         self.frame_complete = false;
         self.frame_count = 0;
         self.framebuffer.fill(0);
+        self.line_foreground.fill(false);
         self.write_log_current.clear();
         self.write_log_previous.clear();
     }
@@ -153,10 +156,21 @@ impl Vic {
 
     pub fn tick(&mut self, bus: &mut VicBus) {
         if self.cycle == 0 {
+            let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
+            border::paint(self, fb_y);
+            self.line_foreground.fill(false);
             if self.badline {
                 render::fill_matrix(self, bus);
             }
-            render::render_line(self, self.raster, bus);
+        }
+
+        if (15..=54).contains(&self.cycle) && border::window(self).is_some() {
+            render::render_chunk(self, self.raster, self.cycle - 15, bus);
+        }
+        if self.cycle == 54 && border::window(self).is_some() {
+            let foreground = self.line_foreground;
+            let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
+            sprites::render(self, self.raster, fb_y, bus, &foreground);
         }
 
         self.cycle += 1;
@@ -367,12 +381,47 @@ mod tests {
         vic.write_register(0xD021, 0x06);
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        for _ in 0..(63 * 67 + 1) {
+        for _ in 0..(63 * 67 + 55) {
             vic.tick(&mut bus);
         }
 
         assert_eq!(vic.framebuffer().get(32, 51), 0x00FF_FFFF);
         assert_eq!(vic.framebuffer().get(0, 51), 0x0000_0000);
+    }
+
+    #[test]
+    fn mid_line_d011_change_affects_later_chunks() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        ram[0x0400] = 2;
+        ram[0x0400 + 21] = 2;
+        color_ram[0] = 1;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x06);
+        vic.raster = 51;
+        vic.badline = true;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        for _ in 0..20 {
+            vic.tick(&mut bus);
+        }
+        vic.write_register(0xD011, 0x3B); // bitmap from the next chunk
+        for _ in 0..40 {
+            vic.tick(&mut bus);
+        }
+
+        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[6], "left stays text");
+        assert_eq!(
+            vic.framebuffer().get(200, 35),
+            PALETTE[2],
+            "right uses bitmap color"
+        );
     }
 
     #[test]
@@ -405,7 +454,7 @@ mod tests {
                 bank_base: bank << 14,
             };
 
-            for _ in 0..(63 * 67 + 1) {
+            for _ in 0..(63 * 67 + 55) {
                 vic.tick(&mut bus);
             }
 

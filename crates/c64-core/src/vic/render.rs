@@ -6,21 +6,42 @@ use crate::framebuffer::FB_WIDTH;
 pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let fb_y = y.saturating_sub(border::RASTER_CROP_TOP);
     border::paint(vic, fb_y);
+    vic.line_foreground.fill(false);
 
     let Some(window) = border::window(vic) else {
         return;
     };
 
+    for chunk in 0..(window.width / 8) {
+        render_chunk(vic, y, chunk as u8, bus);
+    }
+
+    let foreground = vic.line_foreground;
+    sprites::render(vic, y, fb_y, bus, &foreground);
+}
+
+/// Рисует один 8-пиксельный кусок видимой строки. Регистры читаются
+/// в момент вызова, поэтому изменения D011/D016/D018 внутри строки
+/// попадают в соответствующие куски.
+pub(super) fn render_chunk(vic: &mut Vic, y: u16, chunk: u8, bus: &VicBus) {
+    let Some(window) = border::window(vic) else {
+        return;
+    };
+    let x_start = window.left + chunk as u16 * 8;
+    let x_end = (x_start + 8).min(window.left + window.width);
+    if x_start >= x_end {
+        return;
+    }
+    let fb_y = y.saturating_sub(border::RASTER_CROP_TOP);
+
     let background = (vic.regs[0x21] & 0x0F) as usize;
     let den = vic.regs[0x11] & 0x10 != 0;
     if !den {
-        let mut foreground = [false; FB_WIDTH];
-        for x in window.left..window.left + window.width {
+        for x in x_start..x_end {
             vic.framebuffer
                 .set(x as usize, fb_y as usize, PALETTE[background]);
-            foreground[x as usize] = false;
+            vic.line_foreground[x as usize] = false;
         }
-        sprites::render(vic, y, fb_y, bus, &foreground);
         return;
     }
 
@@ -31,12 +52,9 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
     let (row, line_in_char) = char_position(y, window.yscroll, window.rows);
-    let mut foreground = [false; FB_WIDTH];
-
-    // В M3a невалидные режимы ECM+BMM и ECM+MCM выводят чёрные пиксели.
     let invalid = ecm && (bmm || mcm);
 
-    for x in window.left..window.left + window.width {
+    for x in x_start..x_end {
         let x_in = x - window.left + window.xscroll;
         let col = (x_in / 8) % window.cols;
         let xpix = (x_in % 8) as u16;
@@ -71,12 +89,10 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
             )
         };
 
-        foreground[x as usize] = is_foreground;
+        vic.line_foreground[x as usize] = is_foreground;
         vic.framebuffer
             .set(x as usize, fb_y as usize, PALETTE[color_index]);
     }
-
-    sprites::render(vic, y, fb_y, bus, &foreground);
 }
 
 /// Позиция знакоместа для raster-линии: (номер строки, линия в глифе).
@@ -238,6 +254,37 @@ mod tests {
             vic.color_matrix[col] = bus.color_ram[col] & 0x0F;
         }
         render_line(vic, 51, bus);
+    }
+
+    #[test]
+    fn render_chunk_fills_visible_line() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        chargen[8..16].fill(0xFF);
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x06);
+        vic.raster = 51;
+        let bus = VicBus {
+            ram: &ram,
+            color_ram: &color_ram,
+            chargen: &chargen,
+            bank_base: 0,
+        };
+        vic.video_matrix[0] = 1;
+        vic.color_matrix[0] = 1;
+
+        for chunk in 0..40 {
+            render_chunk(&mut vic, 51, chunk, &bus);
+        }
+
+        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[1]);
+        assert_eq!(vic.framebuffer().get(0, 35), PALETTE[0]);
     }
 
     #[test]
