@@ -204,3 +204,17 @@ fn all_ram_port_routes_d000_to_ram() {
     assert_eq!(vic.read_register(0xD020), 0x00);
     assert_eq!(color_ram[0], 0x0A);
 }
+
+#[test]
+fn cia_timer_irq_is_visible_on_underflow_cycle() {
+    let mut system = System::new(fake_roms());
+    system.cia1_mut().write(0x04, 1); // Timer A low
+    system.cia1_mut().write(0x05, 0); // Timer A high
+    system.cia1_mut().write(0x0E, 0x11); // start + force load
+    system.cia1_mut().write(0x0D, 0x81); // enable Timer A IRQ
+
+    system.tick();
+
+    assert!(system.cia1().irq(), "timer A flag must be set");
+    assert!(system.cpu_irq_line(), "CPU must see the IRQ on the same tick");
+}

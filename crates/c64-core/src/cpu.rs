@@ -398,6 +398,10 @@ impl Cpu6510 {
         self.irq_line = level;
     }
 
+    pub fn irq_line(&self) -> bool {
+        self.irq_line
+    }
+
     pub fn pulse_nmi(&mut self) {
         self.nmi_pending = true;
     }

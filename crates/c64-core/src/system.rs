@@ -177,6 +177,11 @@ impl System {
     }
 
     pub fn tick(&mut self) {
+        // Таймеры CIA считают текущий phi2-такт; их флаги и IRQ должны
+        // быть видны процессору в этом же такте.
+        self.cia1.tick();
+        self.cia2.tick();
+
         let vic_irq = self.vic.irq();
         let cia1_irq = self.cia1.irq();
         let irq = vic_irq || cia1_irq;
@@ -256,9 +261,6 @@ impl System {
             self.irq_log_previous = std::mem::take(&mut self.irq_log_current);
         }
 
-        self.cia1.tick();
-        self.cia2.tick();
-
         if self.drive.is_some() {
             self.sync_iec();
             self.drive_accumulator += 1_000_000;
@@ -304,6 +306,10 @@ impl System {
 
     pub fn cpu_pc(&self) -> u16 {
         self.cpu.pc()
+    }
+
+    pub fn cpu_irq_line(&self) -> bool {
+        self.cpu.irq_line()
     }
 
     pub fn cpu_cycles(&self) -> u64 {
