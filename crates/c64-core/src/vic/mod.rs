@@ -157,12 +157,6 @@ impl Vic {
                 render::fill_matrix(self, bus);
             }
             render::render_line(self, self.raster, bus);
-            // begin_cycle уже выставляет флаг для System; повторная установка
-            // идемпотентна и сохраняет self-contained поведение tick().
-            let compare = ((self.raster_compare_high as u16) << 8) | self.regs[0x12] as u16;
-            if self.raster == compare {
-                self.regs[0x19] |= 0x01;
-            }
         }
 
         self.cycle += 1;
@@ -294,6 +288,7 @@ mod tests {
         vic.write_register(0xD01A, 0x01);
 
         for _ in 0..(63 * 100 + 63) {
+            vic.begin_cycle();
             vic.tick(&mut bus);
         }
 
@@ -301,6 +296,30 @@ mod tests {
         assert_ne!(vic.read_register(0xD019) & 0x01, 0);
         vic.write_register(0xD019, 0x01);
         assert!(!vic.irq());
+    }
+
+    #[test]
+    fn acknowledged_raster_irq_is_not_reasserted_by_tick() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        let mut vic = Vic::new();
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        vic.write_register(0xD012, 100);
+        vic.write_register(0xD01A, 0x01);
+        for _ in 0..(63 * 100) {
+            vic.begin_cycle();
+            vic.tick(&mut bus);
+        }
+
+        vic.begin_cycle();
+        assert!(vic.irq(), "compare flag must be set on line 100");
+        vic.write_register(0xD019, 0x01);
+        assert!(!vic.irq(), "writing D019 must acknowledge the flag");
+
+        vic.tick(&mut bus);
+        assert!(!vic.irq(), "tick must not re-raise an acknowledged flag");
     }
 
     #[test]
@@ -316,10 +335,12 @@ mod tests {
         vic.write_register(0xD01A, 0x01);
 
         for _ in 0..(63 * 299) {
+            vic.begin_cycle();
             vic.tick(&mut bus);
         }
         vic.write_register(0xD019, 0x01);
         for _ in 0..64 {
+            vic.begin_cycle();
             vic.tick(&mut bus);
         }
 

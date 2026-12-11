@@ -89,10 +89,15 @@ fn raster_irq_is_visible_on_compare_cycle() {
     system.vic_mut().write_register(0xD012, 10);
     system.vic_mut().write_register(0xD01A, 0x01);
 
-    // 63 cycles per line: line 10 begins at tick 631.
-    for _ in 0..631 {
+    // 63 cycles per line: after 630 ticks the VIC is at line 10, cycle 0,
+    // and the next tick is the compare cycle.
+    for _ in 0..630 {
         system.tick();
     }
+    assert!(!system.vic().irq(), "flag must be low before the compare line");
+    assert!(!system.cpu_irq_line(), "IRQ line must be low before compare");
+
+    system.tick();
 
     assert!(system.vic().irq(), "raster flag must be set on line 10");
     assert!(system.cpu_irq_line(), "CPU must see the raster IRQ same tick");
