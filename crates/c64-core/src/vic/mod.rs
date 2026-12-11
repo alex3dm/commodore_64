@@ -6,6 +6,17 @@ mod sprites;
 
 use crate::framebuffer::Framebuffer;
 
+const WRITE_LOG_CAPACITY: usize = 65_536;
+
+/// Последняя запись в регистр VIC с координатой растровой линии.
+#[derive(Clone, Copy, Debug)]
+pub struct VicWrite {
+    pub raster: u16,
+    pub cycle: u8,
+    pub reg: u8,
+    pub value: u8,
+}
+
 pub(super) const CYCLES_PER_LINE: u16 = 63;
 pub(super) const LINES_PER_FRAME: u16 = 312;
 
@@ -36,7 +47,10 @@ pub struct Vic {
     sprite_sprite_collisions: u8,
     sprite_data_collisions: u8,
     frame_complete: bool,
+    frame_count: u64,
     framebuffer: Framebuffer,
+    write_log_current: Vec<VicWrite>,
+    write_log_previous: Vec<VicWrite>,
 }
 
 impl Vic {
@@ -54,7 +68,10 @@ impl Vic {
             sprite_sprite_collisions: 0,
             sprite_data_collisions: 0,
             frame_complete: false,
+            frame_count: 0,
             framebuffer: Framebuffer::new(),
+            write_log_current: Vec::with_capacity(WRITE_LOG_CAPACITY),
+            write_log_previous: Vec::with_capacity(WRITE_LOG_CAPACITY),
         }
     }
 
@@ -71,7 +88,10 @@ impl Vic {
         self.sprite_sprite_collisions = 0;
         self.sprite_data_collisions = 0;
         self.frame_complete = false;
+        self.frame_count = 0;
         self.framebuffer.fill(0);
+        self.write_log_current.clear();
+        self.write_log_previous.clear();
     }
 
     pub fn read_register(&mut self, addr: u16) -> u8 {
@@ -99,6 +119,14 @@ impl Vic {
 
     pub fn write_register(&mut self, addr: u16, value: u8) {
         let reg = (addr & 0x3F) as usize;
+        if self.write_log_current.len() < WRITE_LOG_CAPACITY {
+            self.write_log_current.push(VicWrite {
+                raster: self.raster,
+                cycle: self.cycle,
+                reg: reg as u8,
+                value,
+            });
+        }
         match reg {
             0x11 => {
                 self.raster_compare_high = value & 0x80 != 0;
@@ -131,6 +159,8 @@ impl Vic {
             if self.raster == LINES_PER_FRAME {
                 self.raster = 0;
                 self.frame_complete = true;
+                self.frame_count += 1;
+                self.write_log_previous = std::mem::take(&mut self.write_log_current);
             }
             self.badline = self.badline_condition();
         }
@@ -148,8 +178,28 @@ impl Vic {
         &self.framebuffer
     }
 
+    pub fn debug_regs(&self) -> [u8; 0x40] {
+        self.regs
+    }
+
+    pub fn video_matrix(&self) -> &[u8; 40] {
+        &self.video_matrix
+    }
+
+    pub fn color_matrix(&self) -> &[u8; 40] {
+        &self.color_matrix
+    }
+
+    pub fn write_log(&self) -> &[VicWrite] {
+        &self.write_log_previous
+    }
+
     pub fn raster(&self) -> u16 {
         self.raster
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        self.frame_count
     }
 
     pub fn cycle_in_line(&self) -> u8 {

@@ -1,5 +1,7 @@
 //! Машина C64: CPU, память, VIC, SID и CIA на общем такте.
 
+use std::collections::VecDeque;
+
 use crate::bus::CpuBus;
 use crate::cart::Cart;
 use crate::cia::Cia;
@@ -30,6 +32,25 @@ pub struct CpuRegisters {
     pub instructions: u64,
 }
 
+/// Смена VIC-банка через CIA2 PA с координатой растровой линии.
+#[derive(Clone, Copy, Debug)]
+pub struct BankChange {
+    pub raster: u16,
+    pub cycle: u8,
+    pub bank: u8,
+}
+
+/// Фронт линии IRQ: кто её выставил/снял и где был CPU.
+#[derive(Clone, Copy, Debug)]
+pub struct IrqEdge {
+    pub raster: u16,
+    pub cycle: u8,
+    pub vic: bool,
+    pub cia1: bool,
+    pub pc: u16,
+    pub level: bool,
+}
+
 /// Причина остановки `run_until_break`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakReason {
@@ -58,6 +79,12 @@ pub struct System {
     iec_drive_visible_data: bool,
     cycles: u64,
     prev_cia2_irq: bool,
+    last_bank: u8,
+    bank_log: VecDeque<BankChange>,
+    last_irq_level: bool,
+    last_vic_frame: u64,
+    irq_log_current: Vec<IrqEdge>,
+    irq_log_previous: Vec<IrqEdge>,
     pc_breakpoint: Option<u16>,
     raster_breakpoint: Option<u16>,
 }
@@ -97,6 +124,12 @@ impl System {
             iec_drive_visible_data: true,
             cycles: 0,
             prev_cia2_irq: false,
+            last_bank: 0,
+            bank_log: VecDeque::with_capacity(256),
+            last_irq_level: false,
+            last_vic_frame: 0,
+            irq_log_current: Vec::with_capacity(512),
+            irq_log_previous: Vec::with_capacity(512),
             pc_breakpoint: None,
             raster_breakpoint: None,
         };
@@ -121,6 +154,12 @@ impl System {
         self.iec_drive_visible_data = true;
         self.cycles = 0;
         self.prev_cia2_irq = false;
+        self.last_bank = 0;
+        self.bank_log.clear();
+        self.last_irq_level = false;
+        self.last_vic_frame = 0;
+        self.irq_log_current.clear();
+        self.irq_log_previous.clear();
 
         // На сбросе KERNAL должен быть виден независимо от прежнего банка.
         let mut bus = CpuBus {
@@ -138,7 +177,22 @@ impl System {
     }
 
     pub fn tick(&mut self) {
-        let irq = self.vic.irq() || self.cia1.irq();
+        let vic_irq = self.vic.irq();
+        let cia1_irq = self.cia1.irq();
+        let irq = vic_irq || cia1_irq;
+        if irq != self.last_irq_level {
+            if self.irq_log_current.len() < 4096 {
+                self.irq_log_current.push(IrqEdge {
+                    raster: self.vic.raster(),
+                    cycle: self.vic.cycle_in_line(),
+                    vic: vic_irq,
+                    cia1: cia1_irq,
+                    pc: self.cpu.pc(),
+                    level: irq,
+                });
+            }
+            self.last_irq_level = irq;
+        }
         self.cpu.set_irq(irq);
 
         let selected = !self.cia1.port_a_output() & 0xFF;
@@ -174,7 +228,19 @@ impl System {
             self.cpu.tick(&mut bus);
         }
 
-        let bank_base = ((!self.cia2.port_a() & 0x03) as u16) << 14;
+        let bank = (!self.cia2.port_a() & 0x03) as u8;
+        if bank != self.last_bank {
+            self.bank_log.push_back(BankChange {
+                raster: self.vic.raster(),
+                cycle: self.vic.cycle_in_line(),
+                bank,
+            });
+            if self.bank_log.len() > 256 {
+                self.bank_log.pop_front();
+            }
+            self.last_bank = bank;
+        }
+        let bank_base = (bank as u16) << 14;
         {
             let mut vic_bus = VicBus {
                 ram: &self.ram,
@@ -183,6 +249,11 @@ impl System {
                 bank_base,
             };
             self.vic.tick(&mut vic_bus);
+        }
+        let frame = self.vic.frame_count();
+        if frame != self.last_vic_frame {
+            self.last_vic_frame = frame;
+            self.irq_log_previous = std::mem::take(&mut self.irq_log_current);
         }
 
         self.cia1.tick();
@@ -221,6 +292,10 @@ impl System {
 
     pub fn ram(&self) -> &[u8; 65536] {
         &self.ram
+    }
+
+    pub fn color_ram(&self) -> &[u8; 1024] {
+        &self.color_ram
     }
 
     pub fn framebuffer(&self) -> &Framebuffer {
@@ -311,6 +386,14 @@ impl System {
 
     pub fn vic_mut(&mut self) -> &mut Vic {
         &mut self.vic
+    }
+
+    pub fn bank_log(&self) -> &VecDeque<BankChange> {
+        &self.bank_log
+    }
+
+    pub fn irq_log(&self) -> &[IrqEdge] {
+        &self.irq_log_previous
     }
 
     pub fn keyboard_mut(&mut self) -> &mut Keyboard {

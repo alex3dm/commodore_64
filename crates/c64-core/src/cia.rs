@@ -41,6 +41,35 @@ impl Timer {
     }
 }
 
+/// Снимок состояния CIA для отладочных дампов.
+#[derive(Clone, Copy, Debug)]
+pub struct CiaDebug {
+    pub pra: u8,
+    pub prb: u8,
+    pub ddra: u8,
+    pub ddrb: u8,
+    pub cra: u8,
+    pub crb: u8,
+    pub input_a: u8,
+    pub input_b: u8,
+    pub icr_flags: u8,
+    pub icr_mask: u8,
+    pub timer_a_counter: u16,
+    pub timer_a_latch: u16,
+    pub timer_a_running: bool,
+    pub timer_a_one_shot: bool,
+    pub timer_b_counter: u16,
+    pub timer_b_latch: u16,
+    pub timer_b_running: bool,
+    pub timer_b_one_shot: bool,
+    pub timer_b_inmode: u8,
+    pub sdr: u8,
+    pub tod_tenths: u8,
+    pub tod_sec: u8,
+    pub tod_min: u8,
+    pub tod_hr: u8,
+}
+
 /// Один CIA 6526.
 pub struct Cia {
     pra: u8,
@@ -233,6 +262,35 @@ impl Cia {
 
     pub fn set_input_b(&mut self, value: u8) {
         self.input_b = value;
+    }
+
+    pub fn debug_state(&self) -> CiaDebug {
+        CiaDebug {
+            pra: self.pra,
+            prb: self.prb,
+            ddra: self.ddra,
+            ddrb: self.ddrb,
+            cra: self.cra,
+            crb: self.crb,
+            input_a: self.input_a,
+            input_b: self.input_b,
+            icr_flags: self.icr_flags,
+            icr_mask: self.icr_mask,
+            timer_a_counter: self.timer_a.counter,
+            timer_a_latch: self.timer_a.latch,
+            timer_a_running: self.timer_a.running,
+            timer_a_one_shot: self.timer_a.one_shot,
+            timer_b_counter: self.timer_b.counter,
+            timer_b_latch: self.timer_b.latch,
+            timer_b_running: self.timer_b.running,
+            timer_b_one_shot: self.timer_b.one_shot,
+            timer_b_inmode: self.timer_b_inmode,
+            sdr: self.sdr,
+            tod_tenths: self.tod_tenths,
+            tod_sec: self.tod_sec,
+            tod_min: self.tod_min,
+            tod_hr: self.tod_hr,
+        }
     }
 
     fn write_cra(&mut self, value: u8) {

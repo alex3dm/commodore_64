@@ -1,11 +1,14 @@
 //! Окно приложения: winit + softbuffer, живой экран C64.
 
 use std::error::Error;
+use std::fmt::Write as _;
+use std::fs;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use c64_core::framebuffer::{FB_HEIGHT, FB_WIDTH, Framebuffer};
+use c64_core::joystick::JoystickPort;
 use c64_core::system::System;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
@@ -150,6 +153,118 @@ impl App {
         }
     }
 
+    /// Сохраняет снимок текущего кадра и состояния машины для разбора
+    /// визуальных артефактов. Путь: /tmp/c64-debug-<время>.
+    fn dump_debug(&self) -> Result<(), String> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0);
+        let dir = std::path::PathBuf::from("/tmp").join(format!("c64-debug-{stamp}"));
+        let dir = dir.as_path();
+        fs::create_dir_all(dir).map_err(|error| format!("создать {}: {error}", dir.display()))?;
+
+        let fb = self.system.framebuffer();
+        let mut ppm = Vec::with_capacity(fb.width() * fb.height() * 3 + 32);
+        ppm.extend_from_slice(format!("P6\n{} {}\n255\n", fb.width(), fb.height()).as_bytes());
+        for &pixel in fb.as_slice() {
+            ppm.push((pixel >> 16) as u8);
+            ppm.push((pixel >> 8) as u8);
+            ppm.push(pixel as u8);
+        }
+        fs::write(dir.join("framebuffer.ppm"), ppm)
+            .map_err(|error| format!("framebuffer.ppm: {error}"))?;
+        fs::write(dir.join("ram.bin"), self.system.ram())
+            .map_err(|error| format!("ram.bin: {error}"))?;
+        fs::write(dir.join("color-ram.bin"), self.system.color_ram())
+            .map_err(|error| format!("color-ram.bin: {error}"))?;
+
+        let mut text = String::new();
+        let regs = self.system.registers();
+        writeln!(
+            text,
+            "cpu: pc={:04X} a={:02X} x={:02X} y={:02X} sp={:02X} p={:02X} cycles={} instructions={}",
+            regs.pc, regs.a, regs.x, regs.y, regs.sp, regs.p, regs.cycles, regs.instructions
+        )
+        .unwrap();
+        let vic = self.system.vic();
+        writeln!(
+            text,
+            "vic: raster={} cycle={} badline={} ba={} rdy={}",
+            vic.raster(),
+            vic.cycle_in_line(),
+            vic.badline(),
+            vic.ba(),
+            vic.rdy()
+        )
+        .unwrap();
+        let bank = ((!self.system.cia2().port_a() & 0x03) as u16) << 14;
+        writeln!(text, "vic_bank={bank:04X}").unwrap();
+        for (index, value) in vic.debug_regs().iter().enumerate() {
+            write!(text, "D{index:03X}={value:02X}").unwrap();
+            if index % 8 == 7 {
+                text.push('\n');
+            } else {
+                text.push(' ');
+            }
+        }
+        writeln!(text, "video_matrix: {:02X?}", vic.video_matrix()).unwrap();
+        writeln!(text, "color_matrix: {:02X?}", vic.color_matrix()).unwrap();
+        writeln!(text, "vic writes ({}):", vic.write_log().len()).unwrap();
+        for write in vic.write_log() {
+            writeln!(
+                text,
+                "  raster={} cycle={} D{:03X}={:02X}",
+                write.raster, write.cycle, write.reg, write.value
+            )
+            .unwrap();
+        }
+        writeln!(text, "bank changes ({}):", self.system.bank_log().len()).unwrap();
+        for change in self.system.bank_log() {
+            writeln!(
+                text,
+                "  raster={} cycle={} bank={} -> {:04X}",
+                change.raster,
+                change.cycle,
+                change.bank,
+                (change.bank as u16) << 14
+            )
+            .unwrap();
+        }
+        writeln!(text, "irq edges ({}):", self.system.irq_log().len()).unwrap();
+        for edge in self.system.irq_log() {
+            writeln!(
+                text,
+                "  raster={} cycle={} level={} vic={} cia1={} pc={:04X}",
+                edge.raster, edge.cycle, edge.level, edge.vic, edge.cia1, edge.pc
+            )
+            .unwrap();
+        }
+        writeln!(text, "cia1: {:?}", self.system.cia1().debug_state()).unwrap();
+        writeln!(text, "cia2: {:?}", self.system.cia2().debug_state()).unwrap();
+        writeln!(
+            text,
+            "joystick1={:02X} joystick2={:02X}",
+            self.system.joystick().state(JoystickPort::One),
+            self.system.joystick().state(JoystickPort::Two)
+        )
+        .unwrap();
+        if let Some(drive) = self.system.drive() {
+            writeln!(
+                text,
+                "drive: pc={:04X} motor={} track={} writing={}",
+                drive.pc(),
+                drive.motor(),
+                drive.head_track(),
+                drive.is_writing()
+            )
+            .unwrap();
+        }
+        fs::write(dir.join("state.txt"), text).map_err(|error| format!("state.txt: {error}"))?;
+        println!("отладка: {}", dir.display());
+        Ok(())
+    }
+
     fn present_frame(&mut self) -> Result<(), String> {
         let window = self.window.as_ref().ok_or("окно ещё не создано")?;
         let size = window.inner_size();
@@ -244,6 +359,14 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if is_debug_dump(code, self.command) {
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            if let Err(error) = self.dump_debug() {
+                                eprintln!("отладка: {error}");
+                            }
+                        }
+                        return;
+                    }
                     if is_fullscreen_toggle(code, self.command) {
                         match enter_action(
                             self.command,
@@ -381,6 +504,10 @@ fn is_fullscreen_toggle(code: KeyCode, command: bool) -> bool {
 
 fn is_joystick_toggle(code: KeyCode, command: bool) -> bool {
     code == KeyCode::F12 || (command && code == KeyCode::KeyJ)
+}
+
+fn is_debug_dump(code: KeyCode, command: bool) -> bool {
+    command && code == KeyCode::KeyD
 }
 
 fn window_title(disk_title: &str, joystick_mode: bool) -> String {
@@ -545,6 +672,13 @@ mod tests {
         assert!(is_joystick_toggle(KeyCode::KeyJ, true));
         assert!(!is_joystick_toggle(KeyCode::KeyJ, false));
         assert!(!is_joystick_toggle(KeyCode::KeyA, true));
+    }
+
+    #[test]
+    fn debug_dump_is_command_d() {
+        assert!(is_debug_dump(KeyCode::KeyD, true));
+        assert!(!is_debug_dump(KeyCode::KeyD, false));
+        assert!(!is_debug_dump(KeyCode::KeyA, true));
     }
 
     #[test]
