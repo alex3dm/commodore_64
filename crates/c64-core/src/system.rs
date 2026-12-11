@@ -181,6 +181,7 @@ impl System {
         // быть видны процессору в этом же такте.
         self.cia1.tick();
         self.cia2.tick();
+        self.vic.begin_cycle();
 
         let vic_irq = self.vic.irq();
         let cia1_irq = self.cia1.irq();

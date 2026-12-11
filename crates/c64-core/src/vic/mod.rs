@@ -140,12 +140,25 @@ impl Vic {
         }
     }
 
+    /// Выставляет raster IRQ до того, как процессор опросит линию IRQ
+    /// в текущем такте.
+    pub fn begin_cycle(&mut self) {
+        if self.cycle == 0 {
+            let compare = ((self.raster_compare_high as u16) << 8) | self.regs[0x12] as u16;
+            if self.raster == compare {
+                self.regs[0x19] |= 0x01;
+            }
+        }
+    }
+
     pub fn tick(&mut self, bus: &mut VicBus) {
         if self.cycle == 0 {
             if self.badline {
                 render::fill_matrix(self, bus);
             }
             render::render_line(self, self.raster, bus);
+            // begin_cycle уже выставляет флаг для System; повторная установка
+            // идемпотентна и сохраняет self-contained поведение tick().
             let compare = ((self.raster_compare_high as u16) << 8) | self.regs[0x12] as u16;
             if self.raster == compare {
                 self.regs[0x19] |= 0x01;

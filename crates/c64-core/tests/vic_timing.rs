@@ -82,3 +82,18 @@ fn system_stalls_cpu_on_badline_reads() {
         "badline должен украсть такты: {bad_delta} против {normal_delta}"
     );
 }
+
+#[test]
+fn raster_irq_is_visible_on_compare_cycle() {
+    let mut system = System::new(fake_roms());
+    system.vic_mut().write_register(0xD012, 10);
+    system.vic_mut().write_register(0xD01A, 0x01);
+
+    // 63 cycles per line: line 10 begins at tick 631.
+    for _ in 0..631 {
+        system.tick();
+    }
+
+    assert!(system.vic().irq(), "raster flag must be set on line 10");
+    assert!(system.cpu_irq_line(), "CPU must see the raster IRQ same tick");
+}
