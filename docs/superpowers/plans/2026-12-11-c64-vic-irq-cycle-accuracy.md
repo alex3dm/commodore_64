@@ -267,3 +267,10 @@ Play several rounds and transitions; press Cmd+D during any suspect frame. Check
 - [ ] **Step 3: Record the result**
 
 Append the Cmd+D paths and observations to the plan; if artifacts remain, open a follow-up plan for sprite DMA/border timing instead of expanding this plan.
+
+## Result (2026-12-12)
+
+- Phase 1 IRQ timing landed: CIA timer and VIC raster flags are now visible on the correct tick; full suite green (330 passed, 1 ignored).
+- IK+ still shows the text-mode play-area artifact in fights; VICE 3.10 is clean on the same `IKPLUS.D64`.
+- Latest artifact dump: `/tmp/c64-debug-1797018533771` (D012=$D0, D011=$1B, no line-65 split writes, only line-208/229 IRQ edges).
+- Per this plan, do not expand phase 1. Next action: write a follow-up plan for cycle-level VIC register latching, badline/c-access timing, and sprite DMA.
