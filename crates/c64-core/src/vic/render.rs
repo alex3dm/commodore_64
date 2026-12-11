@@ -1,8 +1,10 @@
 //! Графический конвейер VIC-II: текстовый режим и режимы M3.
 
-use super::{border, sprites, Vic, VicBus, PALETTE};
-use crate::framebuffer::FB_WIDTH;
+use super::{border, Vic, VicBus, PALETTE};
+#[cfg(test)]
+use super::sprites;
 
+#[cfg(test)]
 pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let fb_y = y.saturating_sub(border::RASTER_CROP_TOP);
     border::paint(vic, fb_y);
