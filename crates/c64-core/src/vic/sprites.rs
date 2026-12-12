@@ -1,23 +1,62 @@
 //! Спрайтовый движок VIC-II.
 
-use super::{Vic, VicBus, PALETTE};
+use super::{SpriteDma, Vic, VicBus, PALETTE};
 use crate::framebuffer::FB_WIDTH;
+
+/// Читает p-access и, если спрайт будет виден на следующей линии, три
+/// s-access байта. Вызывается на слотах 55..=62 текущей линии.
+pub(super) fn prepare_sprite_dma(vic: &mut Vic, bus: &VicBus, sprite: u8) {
+    let bit = 1u8 << sprite;
+    let screen_base = bus
+        .bank_base
+        .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
+    let pointer = bus.ram[(screen_base as usize + 0x3F8 + sprite as usize) & 0xFFFF];
+
+    let mut dma = SpriteDma {
+        pointer,
+        ..SpriteDma::default()
+    };
+
+    if vic.regs[0x15] & bit != 0 {
+        let sprite_y = vic.regs[sprite as usize * 2 + 1] as i32;
+        let next_line = if vic.raster == 311 { 0 } else { vic.raster + 1 } as i32;
+        let y_expand = vic.regs[0x17] & bit != 0;
+        let mut row = next_line - sprite_y;
+        if row >= 0 {
+            if y_expand {
+                row /= 2;
+            }
+            if row < 21 {
+                let data_addr = bus
+                    .bank_base
+                    .wrapping_add(pointer as u16 * 64)
+                    .wrapping_add(row as u16 * 3);
+                dma.data = [
+                    bus.ram[data_addr as usize & 0xFFFF],
+                    bus.ram[(data_addr + 1) as usize & 0xFFFF],
+                    bus.ram[(data_addr + 2) as usize & 0xFFFF],
+                ];
+                dma.visible = true;
+                dma.row = row as u16;
+            }
+        }
+    }
+
+    vic.sprite_dma[sprite as usize] = dma;
+}
 
 /// Рисует спрайты для raster-линии `y`; пиксели пишутся в строку `fb_y`.
 pub(super) fn render(
     vic: &mut Vic,
-    y: u16,
+    _y: u16,
     fb_y: u16,
-    bus: &VicBus,
+    _bus: &VicBus,
     foreground: &[bool; FB_WIDTH],
 ) {
     let Some(geometry) = vic.line_geometry else {
         return;
     };
     let window = super::border::window_for(vic, geometry);
-    let screen_base = bus
-        .bank_base
-        .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
 
     // Битовая маска спрайтов, уже нарисовавших пиксель в колонке.
     let mut occupied = [0u8; FB_WIDTH];
@@ -31,30 +70,16 @@ pub(super) fn render(
             continue;
         }
 
+        let dma = vic.sprite_dma[sprite as usize];
+        if !dma.visible {
+            continue;
+        }
+
         let sprite_x = vic.regs[sprite as usize * 2] as i32
             | ((((vic.regs[0x10] >> sprite) & 1) as i32) << 8);
-        let sprite_y = vic.regs[sprite as usize * 2 + 1] as i32;
-        if (y as i32) < sprite_y {
-            continue;
-        }
-
-        let y_expand = vic.regs[0x17] & bit != 0;
-        let mut row = (y as i32 - sprite_y) as u32;
-        if y_expand {
-            row /= 2;
-        }
-        if row >= 21 {
-            continue;
-        }
-
-        let pointer = bus.ram[(screen_base as usize + 0x3F8 + sprite as usize) & 0xFFFF] as u16;
-        let data_addr = bus
-            .bank_base
-            .wrapping_add(pointer * 64)
-            .wrapping_add(row as u16 * 3);
-        let bits = (bus.ram[data_addr as usize & 0xFFFF] as u32) << 16
-            | (bus.ram[(data_addr + 1) as usize & 0xFFFF] as u32) << 8
-            | bus.ram[(data_addr + 2) as usize & 0xFFFF] as u32;
+        let bits = (dma.data[0] as u32) << 16
+            | (dma.data[1] as u32) << 8
+            | dma.data[2] as u32;
 
         let multicolor = vic.regs[0x1C] & bit != 0;
         let x_expand = vic.regs[0x1D] & bit != 0;
@@ -146,11 +171,60 @@ mod tests {
             chargen,
             bank_base: 0,
         };
+        let target = vic.raster;
+        if target > 0 {
+            vic.raster = target - 1;
+            for sprite in 0..8 {
+                prepare_sprite_dma(vic, &bus, sprite);
+            }
+            vic.raster = target;
+        }
         render_line(vic, vic.raster, &bus);
     }
 
     fn prepare_pointer(ram: &mut [u8; 65536], pointer: u8) {
         ram[0x07F8] = pointer;
+    }
+
+    #[test]
+    fn sprite_dma_latches_pointer_and_row() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        prepare_pointer(&mut ram, 0x20);
+        ram[0x0800] = 0x80;
+
+        let mut vic = setup();
+        vic.raster = 65;
+        vic.write_register(0xD001, 66);
+        vic.write_register(0xD015, 0x01);
+        {
+            let bus = VicBus {
+                ram: &ram,
+                color_ram: &color_ram,
+                chargen: &chargen,
+                bank_base: 0,
+            };
+            prepare_sprite_dma(&mut vic, &bus, 0);
+        }
+        assert_eq!(vic.sprite_dma[0].pointer, 0x20);
+        assert_eq!(vic.sprite_dma[0].row, 0);
+        assert!(vic.sprite_dma[0].visible);
+        assert_eq!(vic.sprite_dma[0].data[0], 0x80);
+
+        vic.raster = 66;
+        prepare_pointer(&mut ram, 0x21);
+        let bus = VicBus {
+            ram: &ram,
+            color_ram: &color_ram,
+            chargen: &chargen,
+            bank_base: 0,
+        };
+        prepare_sprite_dma(&mut vic, &bus, 0);
+        assert_eq!(vic.sprite_dma[0].pointer, 0x21);
+        assert_eq!(vic.sprite_dma[0].row, 1);
+        assert!(vic.sprite_dma[0].visible);
+        assert_eq!(vic.sprite_dma[0].data, [0, 0, 0]);
     }
 
     #[test]

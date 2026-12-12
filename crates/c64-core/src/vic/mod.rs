@@ -8,6 +8,16 @@ use crate::framebuffer::{FB_WIDTH, Framebuffer};
 
 const WRITE_LOG_CAPACITY: usize = 65_536;
 
+/// Латч спрайта на следующую растровую линию.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(dead_code)]
+pub(super) struct SpriteDma {
+    pub(super) pointer: u8,
+    pub(super) data: [u8; 3],
+    pub(super) visible: bool,
+    pub(super) row: u16,
+}
+
 /// Последняя запись в регистр VIC с координатой растровой линии.
 #[derive(Clone, Copy, Debug)]
 pub struct VicWrite {
@@ -51,6 +61,8 @@ pub struct Vic {
     framebuffer: Framebuffer,
     pub(super) line_foreground: [bool; FB_WIDTH],
     pub(in crate::vic) line_geometry: Option<border::Geometry>,
+    pub(in crate::vic) sprite_dma: [SpriteDma; 8],
+    sprite_dma_active: bool,
     write_log_current: Vec<VicWrite>,
     write_log_previous: Vec<VicWrite>,
 }
@@ -74,6 +86,8 @@ impl Vic {
             framebuffer: Framebuffer::new(),
             line_foreground: [false; FB_WIDTH],
             line_geometry: None,
+            sprite_dma: [SpriteDma::default(); 8],
+            sprite_dma_active: false,
             write_log_current: Vec::with_capacity(WRITE_LOG_CAPACITY),
             write_log_previous: Vec::with_capacity(WRITE_LOG_CAPACITY),
         }
@@ -96,6 +110,8 @@ impl Vic {
         self.framebuffer.fill(0);
         self.line_foreground.fill(false);
         self.line_geometry = None;
+        self.sprite_dma = [SpriteDma::default(); 8];
+        self.sprite_dma_active = false;
         self.write_log_current.clear();
         self.write_log_previous.clear();
     }
@@ -163,6 +179,7 @@ impl Vic {
             border::paint(self, fb_y);
             self.line_foreground.fill(false);
             self.line_geometry = border::geometry(self);
+            self.sprite_dma_active = false;
             if self.badline {
                 render::fill_matrix(self, bus);
             }
@@ -175,6 +192,10 @@ impl Vic {
             let foreground = self.line_foreground;
             let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
             sprites::render(self, self.raster, fb_y, bus, &foreground);
+            self.sprite_dma_active = self.sprite_dma.iter().any(|sprite| sprite.visible);
+        }
+        if (55..=62).contains(&self.cycle) {
+            sprites::prepare_sprite_dma(self, bus, self.cycle - 55);
         }
 
         self.cycle += 1;
@@ -190,7 +211,9 @@ impl Vic {
             self.badline = self.badline_condition();
         }
 
-        let active = self.badline && (12..=54).contains(&self.cycle);
+        let badline_active = self.badline && (12..=54).contains(&self.cycle);
+        let sprite_active = self.sprite_dma_active && (55..=62).contains(&self.cycle);
+        let active = badline_active || sprite_active;
         self.ba_low = active;
         self.rdy_low = active;
     }
@@ -437,10 +460,12 @@ mod tests {
         vic.write_register(0xD000, 100);
         vic.write_register(0xD001, 51);
         vic.write_register(0xD027, 0x02);
-        vic.raster = 51;
+        vic.raster = 50;
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        for _ in 0..60 {
+        // Завершаем строку 50 (подготавливает sprite DMA для 51), затем
+        // проходим строку 51 до цикла 54, где спрайты рисуются.
+        for _ in 0..(63 + 60) {
             vic.tick(&mut bus);
         }
 
