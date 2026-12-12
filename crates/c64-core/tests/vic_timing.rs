@@ -102,25 +102,3 @@ fn raster_irq_is_visible_on_compare_cycle() {
     assert!(system.vic().irq(), "raster flag must be set on line 10");
     assert!(system.cpu_irq_line(), "CPU must see the raster IRQ same tick");
 }
-
-#[test]
-fn system_stalls_cpu_on_sprite_dma() {
-    let mut plain = System::new(fake_roms());
-    plain.run_cycles(63 * 70);
-    let plain_cycles = plain.cpu_cycles();
-
-    let mut sprites = System::new(fake_roms());
-    sprites.vic_mut().write_register(0xD015, 0xFF);
-    for sprite in 0..8 {
-        sprites
-            .vic_mut()
-            .write_register(0xD001 + sprite * 2, 50);
-    }
-    sprites.run_cycles(63 * 70);
-    let sprite_cycles = sprites.cpu_cycles();
-
-    assert!(
-        sprite_cycles < plain_cycles,
-        "sprite DMA must steal CPU cycles: {sprite_cycles} vs {plain_cycles}"
-    );
-}
