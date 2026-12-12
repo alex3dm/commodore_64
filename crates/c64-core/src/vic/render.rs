@@ -9,10 +9,12 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     let fb_y = y.saturating_sub(border::RASTER_CROP_TOP);
     border::paint(vic, fb_y);
     vic.line_foreground.fill(false);
+    vic.line_geometry = border::geometry(vic);
 
-    let Some(window) = border::window(vic) else {
+    let Some(geometry) = vic.line_geometry else {
         return;
     };
+    let window = border::window_for(vic, geometry);
 
     for chunk in 0..(window.width / 8) {
         render_chunk(vic, y, chunk as u8, bus);
@@ -26,11 +28,12 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
 /// в момент вызова, поэтому изменения D011/D016/D018 внутри строки
 /// попадают в соответствующие куски.
 pub(super) fn render_chunk(vic: &mut Vic, y: u16, chunk: u8, bus: &VicBus) {
-    let Some(window) = border::window(vic) else {
+    let Some(geometry) = vic.line_geometry else {
         return;
     };
-    let x_start = window.left + chunk as u16 * 8;
-    let x_end = (x_start + 8).min(window.left + window.width);
+    let window = border::window_for(vic, geometry);
+    let x_start = geometry.left + chunk as u16 * 8;
+    let x_end = (x_start + 8).min(geometry.left + geometry.width);
     if x_start >= x_end {
         return;
     }
@@ -280,6 +283,7 @@ mod tests {
         };
         vic.video_matrix[0] = 1;
         vic.color_matrix[0] = 1;
+        vic.line_geometry = border::geometry(&vic);
 
         for chunk in 0..40 {
             render_chunk(&mut vic, 51, chunk, &bus);

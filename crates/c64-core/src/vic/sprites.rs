@@ -11,9 +11,10 @@ pub(super) fn render(
     bus: &VicBus,
     foreground: &[bool; FB_WIDTH],
 ) {
-    let Some(window) = super::border::window(vic) else {
+    let Some(geometry) = vic.line_geometry else {
         return;
     };
+    let window = super::border::window_for(vic, geometry);
     let screen_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);

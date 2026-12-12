@@ -50,6 +50,7 @@ pub struct Vic {
     frame_count: u64,
     framebuffer: Framebuffer,
     pub(super) line_foreground: [bool; FB_WIDTH],
+    pub(in crate::vic) line_geometry: Option<border::Geometry>,
     write_log_current: Vec<VicWrite>,
     write_log_previous: Vec<VicWrite>,
 }
@@ -72,6 +73,7 @@ impl Vic {
             frame_count: 0,
             framebuffer: Framebuffer::new(),
             line_foreground: [false; FB_WIDTH],
+            line_geometry: None,
             write_log_current: Vec::with_capacity(WRITE_LOG_CAPACITY),
             write_log_previous: Vec::with_capacity(WRITE_LOG_CAPACITY),
         }
@@ -93,6 +95,7 @@ impl Vic {
         self.frame_count = 0;
         self.framebuffer.fill(0);
         self.line_foreground.fill(false);
+        self.line_geometry = None;
         self.write_log_current.clear();
         self.write_log_previous.clear();
     }
@@ -159,15 +162,16 @@ impl Vic {
             let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
             border::paint(self, fb_y);
             self.line_foreground.fill(false);
+            self.line_geometry = border::geometry(self);
             if self.badline {
                 render::fill_matrix(self, bus);
             }
         }
 
-        if (15..=54).contains(&self.cycle) && border::window(self).is_some() {
+        if (15..=54).contains(&self.cycle) && self.line_geometry.is_some() {
             render::render_chunk(self, self.raster, self.cycle - 15, bus);
         }
-        if self.cycle == 54 && border::window(self).is_some() {
+        if self.cycle == 54 && self.line_geometry.is_some() {
             let foreground = self.line_foreground;
             let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
             sprites::render(self, self.raster, fb_y, bus, &foreground);
@@ -387,6 +391,60 @@ mod tests {
 
         assert_eq!(vic.framebuffer().get(32, 51), 0x00FF_FFFF);
         assert_eq!(vic.framebuffer().get(0, 51), 0x0000_0000);
+    }
+
+    #[test]
+    fn mid_line_csel_change_keeps_line_geometry() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x06);
+        vic.raster = 51;
+        vic.badline = true;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        for _ in 0..20 {
+            vic.tick(&mut bus);
+        }
+        vic.write_register(0xD016, 0x00); // CSEL=0 mid-line
+        for _ in 0..35 {
+            vic.tick(&mut bus);
+        }
+
+        assert_eq!(vic.framebuffer().get(72, 35), PALETTE[6], "no border hole");
+        assert_eq!(vic.framebuffer().get(80, 35), PALETTE[6]);
+    }
+
+    #[test]
+    fn sprite_renders_from_tick_path() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        ram[0x07F8] = 0x20;
+        ram[0x0800] = 0x80;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD015, 0x01);
+        vic.write_register(0xD000, 100);
+        vic.write_register(0xD001, 51);
+        vic.write_register(0xD027, 0x02);
+        vic.raster = 51;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        for _ in 0..60 {
+            vic.tick(&mut bus);
+        }
+
+        assert_eq!(vic.framebuffer().get(100, 35), PALETTE[2]);
     }
 
     #[test]

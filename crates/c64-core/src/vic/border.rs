@@ -27,8 +27,16 @@ pub(super) fn paint(vic: &mut Vic, y: u16) {
     }
 }
 
-/// Геометрия окна отображения для текущей строки.
-pub(super) fn window(vic: &Vic) -> Option<Window> {
+/// Геометрия окна, зафиксированная в начале растровой строки.
+#[derive(Clone, Copy)]
+pub(super) struct Geometry {
+    pub(super) left: u16,
+    pub(super) width: u16,
+    pub(super) rows: u16,
+    pub(super) cols: u16,
+}
+
+pub(super) fn geometry(vic: &Vic) -> Option<Geometry> {
     let rsel = vic.regs[0x11] & 0x08 != 0;
     let csel = vic.regs[0x16] & 0x08 != 0;
     let top = if rsel { 35 } else { 39 };
@@ -43,14 +51,18 @@ pub(super) fn window(vic: &Vic) -> Option<Window> {
         return None;
     }
 
-    Some(Window {
-        left,
-        width,
-        rows,
-        cols,
+    Some(Geometry { left, width, rows, cols })
+}
+
+pub(super) fn window_for(vic: &Vic, geometry: Geometry) -> Window {
+    Window {
+        left: geometry.left,
+        width: geometry.width,
+        rows: geometry.rows,
+        cols: geometry.cols,
         yscroll: (vic.regs[0x11] & 0x07) as u16,
         xscroll: (vic.regs[0x16] & 0x07) as u16,
-    })
+    }
 }
 
 #[cfg(test)]
