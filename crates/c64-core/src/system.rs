@@ -194,7 +194,7 @@ impl System {
         let pc = self.cpu.pc();
         if pc != self.last_pc {
             self.last_pc = pc;
-            if matches!(pc, 0x0A5F | 0x0A8F | 0x0904 | 0x0934) {
+            if matches!(pc, 0x0A5F | 0x0A8F | 0x0C10 | 0x0C5E | 0x1604 | 0x1613) {
                 self.pc_hits.push_back(PcHit {
                     raster: self.vic.raster(),
                     cycle: self.vic.cycle_in_line(),
