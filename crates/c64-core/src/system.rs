@@ -40,6 +40,14 @@ pub struct BankChange {
     pub bank: u8,
 }
 
+/// Первое выполнение горячей точки игры (для сравнения с VICE monitor).
+#[derive(Clone, Copy, Debug)]
+pub struct PcHit {
+    pub raster: u16,
+    pub cycle: u8,
+    pub pc: u16,
+}
+
 /// Фронт линии IRQ: кто её выставил/снял и где был CPU.
 #[derive(Clone, Copy, Debug)]
 pub struct IrqEdge {
@@ -83,6 +91,8 @@ pub struct System {
     bank_log: VecDeque<BankChange>,
     last_irq_level: bool,
     last_vic_frame: u64,
+    last_pc: u16,
+    pc_hits: VecDeque<PcHit>,
     irq_log_current: Vec<IrqEdge>,
     irq_log_previous: Vec<IrqEdge>,
     pc_breakpoint: Option<u16>,
@@ -128,6 +138,8 @@ impl System {
             bank_log: VecDeque::with_capacity(256),
             last_irq_level: false,
             last_vic_frame: 0,
+            last_pc: 0,
+            pc_hits: VecDeque::with_capacity(256),
             irq_log_current: Vec::with_capacity(512),
             irq_log_previous: Vec::with_capacity(512),
             pc_breakpoint: None,
@@ -158,6 +170,8 @@ impl System {
         self.bank_log.clear();
         self.last_irq_level = false;
         self.last_vic_frame = 0;
+        self.last_pc = 0;
+        self.pc_hits.clear();
         self.irq_log_current.clear();
         self.irq_log_previous.clear();
 
@@ -177,6 +191,21 @@ impl System {
     }
 
     pub fn tick(&mut self) {
+        let pc = self.cpu.pc();
+        if pc != self.last_pc {
+            self.last_pc = pc;
+            if matches!(pc, 0x0A5F | 0x0A8F | 0x0904 | 0x0934) {
+                self.pc_hits.push_back(PcHit {
+                    raster: self.vic.raster(),
+                    cycle: self.vic.cycle_in_line(),
+                    pc,
+                });
+                if self.pc_hits.len() > 256 {
+                    self.pc_hits.pop_front();
+                }
+            }
+        }
+
         // Таймеры CIA считают текущий phi2-такт; их флаги и IRQ должны
         // быть видны процессору в этом же такте.
         self.cia1.tick();
@@ -401,6 +430,10 @@ impl System {
 
     pub fn irq_log(&self) -> &[IrqEdge] {
         &self.irq_log_previous
+    }
+
+    pub fn pc_hits(&self) -> &VecDeque<PcHit> {
+        &self.pc_hits
     }
 
     pub fn keyboard_mut(&mut self) -> &mut Keyboard {

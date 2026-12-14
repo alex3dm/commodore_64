@@ -231,6 +231,15 @@ impl App {
             )
             .unwrap();
         }
+        writeln!(text, "pc hits ({}):", self.system.pc_hits().len()).unwrap();
+        for hit in self.system.pc_hits() {
+            writeln!(
+                text,
+                "  raster={} cycle={} pc={:04X}",
+                hit.raster, hit.cycle, hit.pc
+            )
+            .unwrap();
+        }
         writeln!(text, "irq edges ({}):", self.system.irq_log().len()).unwrap();
         for edge in self.system.irq_log() {
             writeln!(
