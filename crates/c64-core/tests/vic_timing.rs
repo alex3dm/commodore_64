@@ -102,3 +102,28 @@ fn raster_irq_is_visible_on_compare_cycle() {
     assert!(system.vic().irq(), "raster flag must be set on line 10");
     assert!(system.cpu_irq_line(), "CPU must see the raster IRQ same tick");
 }
+
+#[test]
+fn system_stalls_cpu_on_sprite_dma() {
+    let mut with_sprite = System::new(fake_roms());
+    with_sprite.vic_mut().write_register(0xD011, 0x08); // DEN=0
+    with_sprite.vic_mut().write_register(0xD015, 0x01);
+    with_sprite.vic_mut().write_register(0xD001, 100);
+    with_sprite.run_cycles(63 * 100 + 63); // до строки 101
+    let before = with_sprite.cpu_cycles();
+    with_sprite.run_cycles(63);
+    let sprite_delta = with_sprite.cpu_cycles() - before;
+
+    let mut without_sprite = System::new(fake_roms());
+    without_sprite.vic_mut().write_register(0xD011, 0x08);
+    without_sprite.run_cycles(63 * 100 + 63);
+    let before = without_sprite.cpu_cycles();
+    without_sprite.run_cycles(63);
+    let normal_delta = without_sprite.cpu_cycles() - before;
+
+    assert_eq!(normal_delta, 63);
+    assert!(
+        sprite_delta < normal_delta,
+        "спрайтовый DMA должен красть такты: {sprite_delta} против {normal_delta}"
+    );
+}

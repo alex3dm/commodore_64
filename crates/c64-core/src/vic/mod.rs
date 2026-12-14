@@ -8,6 +8,17 @@ use crate::framebuffer::{FB_WIDTH, Framebuffer};
 
 const WRITE_LOG_CAPACITY: usize = 65_536;
 
+/// Состояние спрайта и захваченные данные для текущей/следующей линии.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SpriteDma {
+    pub(super) active: bool,
+    pub(super) next_row: u8,
+    pub(super) expand_phase: bool,
+    pub(super) visible: bool,
+    pub(super) data: [u8; 3],
+    pub(super) dma_done: bool,
+}
+
 /// Последняя запись в регистр VIC с координатой растровой линии.
 #[derive(Clone, Copy, Debug)]
 pub struct VicWrite {
@@ -51,6 +62,7 @@ pub struct Vic {
     framebuffer: Framebuffer,
     pub(super) line_foreground: [bool; FB_WIDTH],
     pub(in crate::vic) line_geometry: Option<border::Geometry>,
+    pub(super) sprite_dma: [SpriteDma; 8],
     write_log_current: Vec<VicWrite>,
     write_log_previous: Vec<VicWrite>,
 }
@@ -74,6 +86,7 @@ impl Vic {
             framebuffer: Framebuffer::new(),
             line_foreground: [false; FB_WIDTH],
             line_geometry: None,
+            sprite_dma: [SpriteDma::default(); 8],
             write_log_current: Vec::with_capacity(WRITE_LOG_CAPACITY),
             write_log_previous: Vec::with_capacity(WRITE_LOG_CAPACITY),
         }
@@ -96,6 +109,7 @@ impl Vic {
         self.framebuffer.fill(0);
         self.line_foreground.fill(false);
         self.line_geometry = None;
+        self.sprite_dma = [SpriteDma::default(); 8];
         self.write_log_current.clear();
         self.write_log_previous.clear();
     }
@@ -174,7 +188,20 @@ impl Vic {
         if self.cycle == 54 && self.line_geometry.is_some() {
             let foreground = self.line_foreground;
             let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
-            sprites::render(self, self.raster, fb_y, bus, &foreground);
+            sprites::render(self, fb_y, &foreground);
+        }
+        // События спрайтового секвенсора привязаны к тактам VIC:
+        // этот вызов обрабатывает phi1 следующего такта линии.
+        if self.cycle == 14 {
+            sprites::finish_dma_lines(self);
+        }
+        if self.cycle == 53 || self.cycle == 54 {
+            sprites::check_sprite_dma(self);
+        }
+        for sprite in 0..8u8 {
+            if sprites::sprite_fetch_tick(sprite) == self.cycle {
+                sprites::fetch_sprite(self, bus, sprite);
+            }
         }
 
         self.cycle += 1;
@@ -190,7 +217,9 @@ impl Vic {
             self.badline = self.badline_condition();
         }
 
-        let active = self.badline && (12..=54).contains(&self.cycle);
+        let badline_active = self.badline && (12..=54).contains(&self.cycle);
+        let sprite_active = sprites::sprite_stalls_cpu(self, self.cycle);
+        let active = badline_active || sprite_active;
         self.ba_low = active;
         self.rdy_low = active;
     }
@@ -440,11 +469,112 @@ mod tests {
         vic.raster = 51;
         let mut bus = bus(&ram, &color_ram, &chargen);
 
-        for _ in 0..60 {
+        // Спрайт с Y=51 появляется со следующей строки (raster 52),
+        // а X-координата сдвинута на +8 относительно окна framebuffer.
+        for _ in 0..(63 + 60) {
             vic.tick(&mut bus);
         }
 
-        assert_eq!(vic.framebuffer().get(100, 35), PALETTE[2]);
+        assert_eq!(vic.framebuffer().get(108, 36), PALETTE[2]);
+    }
+
+    #[test]
+    fn sprite_dma_stalls_reads_on_slot_window() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        ram[0x07F8] = 0x20;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x08); // DEN=0: без badline
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD015, 0x01);
+        vic.write_register(0xD001, 100);
+        vic.raster = 100;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        for _ in 0..63 {
+            vic.tick(&mut bus);
+        }
+        assert_eq!(vic.raster(), 101);
+
+        let mut rdy = Vec::new();
+        let mut ba = Vec::new();
+        for cycle in 0..63u8 {
+            assert_eq!(vic.cycle_in_line(), cycle);
+            if vic.rdy() {
+                rdy.push(cycle);
+            }
+            if vic.ba() {
+                ba.push(cycle);
+            }
+            vic.tick(&mut bus);
+        }
+        let expected: Vec<u8> = (54..=58).collect();
+        assert_eq!(rdy, expected, "RDY на окне слота спрайта 0");
+        assert_eq!(ba, expected, "BA на окне слота спрайта 0");
+    }
+
+    #[test]
+    fn sprite_y_write_mid_line_keeps_current_line_and_starts_next() {
+        let mut ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+        ram[0x07F8] = 0x20;
+        // Разные строки спрайта: row0 — пиксель 1, row19 — пиксель 0,
+        // row20 — пиксели 0 и 1.
+        ram[0x0800 + 0 * 3] = 0b0100_0000;
+        ram[0x0800 + 19 * 3] = 0b1000_0000;
+        ram[0x0800 + 20 * 3] = 0b1100_0000;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD015, 0x01);
+        vic.write_register(0xD000, 100);
+        vic.write_register(0xD001, 104);
+        vic.write_register(0xD027, 0x02);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x00);
+        vic.raster = 100;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        while vic.raster < 127 {
+            if vic.raster == 124 && vic.cycle_in_line() == 33 {
+                // Мультиплексор IK+: в середине строки переписывает Y
+                // спрайта на следующую полосу.
+                vic.write_register(0xD001, 125);
+            }
+            vic.tick(&mut bus);
+        }
+
+        assert_eq!(
+            vic.framebuffer().get(108, 108),
+            PALETTE[2],
+            "строка raster 124 не должна пропадать после записи Y (row 19 старой полосы)"
+        );
+        assert_eq!(
+            vic.framebuffer().get(108, 109),
+            PALETTE[2],
+            "row 20 старой полосы на raster 125"
+        );
+        assert_eq!(
+            vic.framebuffer().get(109, 109),
+            PALETTE[2],
+            "второй пиксель row 20"
+        );
+        assert_eq!(
+            vic.framebuffer().get(108, 110),
+            PALETTE[0],
+            "новая полоса начинается с row 0"
+        );
+        assert_eq!(
+            vic.framebuffer().get(109, 110),
+            PALETTE[2],
+            "row 0 новой полосы на raster 126"
+        );
     }
 
     #[test]

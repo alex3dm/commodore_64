@@ -21,7 +21,7 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
     }
 
     let foreground = vic.line_foreground;
-    sprites::render(vic, y, fb_y, bus, &foreground);
+    sprites::render(vic, fb_y, &foreground);
 }
 
 /// Рисует один 8-пиксельный кусок видимой строки. Регистры читаются
