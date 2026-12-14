@@ -18,26 +18,24 @@ struct Timer {
 
 impl Timer {
     /// Один такт; `true` — счётчик переполнился.
+    ///
+    /// 6526 считает от latch до нуля и выставляет underflow на следующем
+    /// такте, поэтому период равен `latch + 1` (при latch=0 — каждый такт).
     fn tick(&mut self) -> bool {
         if !self.running {
             return false;
         }
 
-        let underflow = if self.counter == 0 {
-            true
-        } else {
-            self.counter -= 1;
-            self.counter == 0
-        };
-
-        if underflow {
+        if self.counter == 0 {
+            self.counter = self.latch;
             if self.one_shot {
                 self.running = false;
-            } else {
-                self.counter = self.latch;
             }
+            return true;
         }
-        underflow
+
+        self.counter -= 1;
+        false
     }
 }
 
@@ -376,8 +374,9 @@ mod tests {
     fn timer_a_sets_irq_only_when_masked() {
         let mut cia = Cia::new();
         set_timer_a(&mut cia, 2, 0x11); // start + force load
-        cia.tick();
-        cia.tick();
+        for _ in 0..3 {
+            cia.tick();
+        }
         assert!(!cia.irq(), "без маски IRQ быть не должно");
 
         cia.write(0x0D, 0x81); // маска timer A
@@ -389,6 +388,7 @@ mod tests {
         let mut cia = Cia::new();
         set_timer_a(&mut cia, 1, 0x11);
         cia.write(0x0D, 0x81);
+        cia.tick();
         cia.tick();
         assert!(cia.irq());
 
@@ -407,6 +407,8 @@ mod tests {
         cia.write(0x0D, 0x81);
         set_timer_a(&mut cia, 1, 0x19); // start + force load + one-shot
         cia.tick();
+        assert!(!cia.irq());
+        cia.tick();
         assert!(cia.irq());
         cia.read(0x0D);
         assert!(!cia.irq());
@@ -423,6 +425,7 @@ mod tests {
         cia.write(0x0D, 0x82); // маска timer B
         set_timer_b(&mut cia, 2, 0x11);
         cia.tick();
+        cia.tick();
         assert!(!cia.irq());
         cia.tick();
         assert!(cia.irq());
@@ -437,7 +440,9 @@ mod tests {
         set_timer_a(&mut cia, 1, 0x11);
         set_timer_b(&mut cia, 1, 0x51); // start + load + INMODE=2 (Timer A)
 
-        cia.tick();
+        for _ in 0..4 {
+            cia.tick();
+        }
         let value = cia.read(0x0D);
         assert_ne!(value & 0x01, 0, "A underflow: {value:02X}");
         assert_ne!(value & 0x02, 0, "B underflow: {value:02X}");
@@ -464,12 +469,58 @@ mod tests {
         assert!(!cia.irq(), "до underflow ещё далеко");
 
         set_timer_a(&mut cia, 5, 0x11); // перезагрузка из latch
-        for _ in 0..4 {
+        for _ in 0..5 {
             cia.tick();
         }
         assert!(!cia.irq());
         cia.tick();
-        assert!(cia.irq(), "после reload должен быть underflow на 5-м такте");
+        assert!(cia.irq(), "после reload должен быть underflow на 6-м такте");
+    }
+
+    #[test]
+    fn timer_a_period_is_latch_plus_one() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x81);
+        set_timer_a(&mut cia, 2, 0x11); // start + force load
+
+        cia.tick();
+        cia.tick();
+        assert!(!cia.irq(), "latch=2: underflow должен быть на 3-м такте");
+        cia.tick();
+        assert!(cia.irq());
+        cia.read(0x0D);
+
+        for _ in 0..2 {
+            cia.tick();
+        }
+        assert!(!cia.irq());
+        cia.tick();
+        assert!(cia.irq());
+    }
+
+    #[test]
+    fn timer_a_period_matches_pal_frame_with_latch_19655() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x81);
+        set_timer_a(&mut cia, 19655, 0x11);
+
+        for _ in 0..19655 {
+            cia.tick();
+            assert!(
+                !cia.irq(),
+                "под PAL-кадр таймер не должен срабатывать раньше"
+            );
+        }
+        cia.tick();
+        assert!(cia.irq(), "период 19655+1 = 19656 тактов PAL-кадра");
+        cia.read(0x0D);
+
+        for _ in 0..19655 {
+            cia.tick();
+            assert!(!cia.irq(), "следующий период тоже 19656 тактов");
+        }
+        cia.tick();
+        assert!(cia.irq());
     }
 
     #[test]
@@ -527,6 +578,7 @@ mod tests {
         let mut cia = Cia::new();
         set_timer_a(&mut cia, 1, 0x11);
         cia.tick();
+        cia.tick();
 
         cia.write(0x0D, 0x84); // бит 7=1: включить только TOD
         assert!(!cia.irq());
@@ -542,6 +594,7 @@ mod tests {
     fn icr_write_clears_mask_when_bit7_is_clear() {
         let mut cia = Cia::new();
         set_timer_a(&mut cia, 1, 0x11);
+        cia.tick();
         cia.tick();
 
         cia.write(0x0D, 0x81); // включить timer A

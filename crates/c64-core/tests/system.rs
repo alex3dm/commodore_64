@@ -212,12 +212,25 @@ fn cia_timer_irq_is_visible_on_underflow_cycle() {
     system.cia1_mut().write(0x05, 0); // Timer A high
     system.cia1_mut().write(0x0E, 0x11); // start + force load
     system.cia1_mut().write(0x0D, 0x81); // enable Timer A IRQ
-    assert!(!system.cpu_irq_line(), "IRQ line must be low before underflow");
+    assert!(
+        !system.cpu_irq_line(),
+        "IRQ line must be low before underflow"
+    );
+
+    system.tick();
+    assert!(
+        !system.cia1().irq(),
+        "latch=1 underflows on the second tick (period latch+1)"
+    );
+    assert!(!system.cpu_irq_line());
 
     system.tick();
 
     assert!(system.cia1().irq(), "timer A flag must be set");
-    assert!(system.cpu_irq_line(), "CPU must see the IRQ on the same tick");
+    assert!(
+        system.cpu_irq_line(),
+        "CPU must see the IRQ on the same tick"
+    );
 }
 
 #[test]
@@ -234,6 +247,7 @@ fn cia_and_vic_irq_collide_on_same_tick() {
     system.cia1_mut().write(0x0E, 0x11);
     system.cia1_mut().write(0x0D, 0x81);
 
+    system.tick();
     system.tick();
 
     assert!(system.vic().irq(), "raster IRQ must be pending");
