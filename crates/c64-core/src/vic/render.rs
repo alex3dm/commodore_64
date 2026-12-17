@@ -60,9 +60,19 @@ pub(super) fn render_chunk(vic: &mut Vic, y: u16, chunk: u8, bus: &VicBus) {
     let invalid = ecm && (bmm || mcm);
 
     for x in x_start..x_end {
-        let x_in = x - window.left + window.xscroll;
-        let col = (x_in / 8) % window.cols;
-        let xpix = (x_in % 8) as u16;
+        // XSCROLL сдвигает изображение вправо внутри неподвижного окна
+        // (так же, как VIC-II/VICE): слева появляется полоса фона, а
+        // правый край знакомест обрезается бордюром, а не заворачивается.
+        let relative = x as i32 - window.left as i32 - window.xscroll as i32;
+        let x_in = relative.max(0) as u16;
+        let col = x_in / 8;
+        if relative < 0 || col >= window.cols {
+            vic.line_foreground[x as usize] = false;
+            vic.framebuffer
+                .set(x as usize, fb_y as usize, PALETTE[background]);
+            continue;
+        }
+        let xpix = x_in % 8;
         let screen_index = (row * 40 + col) as usize;
         let screen_byte = vic.video_matrix[col as usize];
         let color_nibble = (vic.color_matrix[col as usize] & 0x0F) as usize;
@@ -394,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn xscroll_shifts_pixels() {
+    fn xscroll_shifts_pixels_right_with_background_gap() {
         let mut ram = [0u8; 65536];
         let mut color_ram = [0u8; 1024];
         let mut chargen = [0u8; 4096];
@@ -404,12 +414,40 @@ mod tests {
 
         let mut vic = Vic::new();
         vic.write_register(0xD011, 0x1B);
-        vic.write_register(0xD016, 0x09); // CSEL + xscroll=1
+        vic.write_register(0xD016, 0x0B); // CSEL + xscroll=3
         vic.write_register(0xD018, 0x15);
-        let mut bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
-        render(&mut vic, &mut bus);
+        let bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
+        render(&mut vic, &bus);
 
-        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[1]);
+        // XSCROLL сдвигает содержимое вправо: слева полоса фона,
+        // пиксель знакоместа 0 (xpix=1) оказывается на 32+3+1=36.
+        assert_eq!(vic.framebuffer().get(32, 35), PALETTE[6]);
+        assert_eq!(vic.framebuffer().get(34, 35), PALETTE[6]);
+        assert_eq!(vic.framebuffer().get(35, 35), PALETTE[6]);
+        assert_eq!(vic.framebuffer().get(36, 35), PALETTE[1]);
+    }
+
+    #[test]
+    fn xscroll_clips_right_edge_without_wrapping() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        // Знакоместо 39: пиксели xpix=0 и xpix=1.
+        ram[0x0400 + 39] = 1;
+        color_ram[39] = 1;
+        chargen[8] = 0xC0;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x0F); // CSEL + xscroll=7
+        vic.write_register(0xD018, 0x15);
+        let bus = setup(&mut vic, &mut ram, &mut color_ram, &mut chargen);
+        render(&mut vic, &bus);
+
+        // Знакоместо 39 начинается с x=351: виден только xpix=0,
+        // xpix=1 уходит за окно (x=352 — уже бордюр), заворота нет.
+        assert_eq!(vic.framebuffer().get(351, 35), PALETTE[1]);
+        assert_eq!(vic.framebuffer().get(352, 35), PALETTE[0]);
     }
 
     #[test]
