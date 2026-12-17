@@ -25,6 +25,9 @@
 
 ## Запуск
 
+Команды выполняются из корня репозитория; ROM-файлы должны лежать в
+`roms/` (см. основной `README.md`).
+
 Одна игра:
 
 ```bash
@@ -40,6 +43,57 @@ RUN
 ```
 
 (Если у релиза свой загрузчик, следуйте его экрану.)
+
+### Примеры для всех игр из списка
+
+Однодисковые игры:
+
+```bash
+# Elite
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/ELITE-D.D64"
+
+# Impossible Mission
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/IMPMIS1.D64"
+
+# Paradroid
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/Paradroid (1985)(Graftgold)[cr REM][t +8 REM][a][Docs].d64"
+
+# Pirates!
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/PIRATES!.D64"
+
+# Uridium
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/URIDIUM1.D64"
+
+# Wizball
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/Wizball.d64"
+
+# IK+
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/IKPLUS.D64"
+```
+
+Двухдисковые игры:
+
+```bash
+# The Last Ninja 2
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/Last Ninja 2 - Disk Number 1.d64" \
+  --disk "games/Last Ninja 2 - Disk Number 2.d64"
+
+# Maniac Mansion
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/MANIACD0.D64" --disk "games/MANIACD1.D64"
+
+# Turrican II
+cargo run --release -p c64-app -- --roms roms \
+  --disk "games/TURRI2D0.D64" --disk "games/TURRI2D1.D64"
+```
 
 Два диска (Last Ninja 2, Turrican II):
 
