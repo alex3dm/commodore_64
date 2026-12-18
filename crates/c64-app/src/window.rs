@@ -368,7 +368,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let PhysicalKey::Code(code) = event.physical_key {
-                    if is_debug_dump(code, self.command) {
+                    if is_debug_dump(code, self.command, self.shift) {
                         if event.state == ElementState::Pressed && !event.repeat {
                             if let Err(error) = self.dump_debug() {
                                 eprintln!("отладка: {error}");
@@ -390,7 +390,7 @@ impl ApplicationHandler for App {
                             EnterAction::Pass => {}
                         }
                     }
-                    if code == KeyCode::F11 {
+                    if is_disk_swap(code, self.command, self.shift) {
                         if event.state == ElementState::Pressed && !event.repeat {
                             match self.disks.swap_next(&mut self.system) {
                                 Ok(Some(_)) => {
@@ -515,8 +515,12 @@ fn is_joystick_toggle(code: KeyCode, command: bool) -> bool {
     code == KeyCode::F12 || (command && code == KeyCode::KeyJ)
 }
 
-fn is_debug_dump(code: KeyCode, command: bool) -> bool {
-    command && code == KeyCode::KeyD
+fn is_disk_swap(code: KeyCode, command: bool, shift: bool) -> bool {
+    code == KeyCode::F11 || (command && shift && code == KeyCode::KeyD)
+}
+
+fn is_debug_dump(code: KeyCode, command: bool, shift: bool) -> bool {
+    command && !shift && code == KeyCode::KeyD
 }
 
 fn window_title(disk_title: &str, joystick_mode: bool) -> String {
@@ -685,9 +689,19 @@ mod tests {
 
     #[test]
     fn debug_dump_is_command_d() {
-        assert!(is_debug_dump(KeyCode::KeyD, true));
-        assert!(!is_debug_dump(KeyCode::KeyD, false));
-        assert!(!is_debug_dump(KeyCode::KeyA, true));
+        assert!(is_debug_dump(KeyCode::KeyD, true, false));
+        assert!(!is_debug_dump(KeyCode::KeyD, false, false));
+        assert!(!is_debug_dump(KeyCode::KeyD, true, true));
+        assert!(!is_debug_dump(KeyCode::KeyA, true, false));
+    }
+
+    #[test]
+    fn disk_swap_is_f11_or_command_shift_d() {
+        assert!(is_disk_swap(KeyCode::F11, false, false));
+        assert!(is_disk_swap(KeyCode::KeyD, true, true));
+        assert!(!is_disk_swap(KeyCode::KeyD, true, false));
+        assert!(!is_disk_swap(KeyCode::KeyD, false, true));
+        assert!(!is_disk_swap(KeyCode::KeyA, true, true));
     }
 
     #[test]
