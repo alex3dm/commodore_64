@@ -8,12 +8,24 @@ const TOD_DIVIDER: u32 = 98_525;
 /// Ограничитель диагностического лога чтений порта A.
 static CIA_DEBUG_LOGS: AtomicU32 = AtomicU32::new(0);
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Timer {
     counter: u16,
     latch: u16,
     running: bool,
     one_shot: bool,
+}
+
+impl Default for Timer {
+    fn default() -> Self {
+        // 6526 после сброса: счётчик и защёлка равны $FFFF.
+        Self {
+            counter: 0xFFFF,
+            latch: 0xFFFF,
+            running: false,
+            one_shot: false,
+        }
+    }
 }
 
 impl Timer {
@@ -190,10 +202,10 @@ impl Cia {
             0x01 => self.prb = value,
             0x02 => self.ddra = value,
             0x03 => self.ddrb = value,
-            0x04 => self.timer_a.latch = (self.timer_a.latch & 0xFF00) | value as u16,
-            0x05 => self.timer_a.latch = (self.timer_a.latch & 0x00FF) | ((value as u16) << 8),
-            0x06 => self.timer_b.latch = (self.timer_b.latch & 0xFF00) | value as u16,
-            0x07 => self.timer_b.latch = (self.timer_b.latch & 0x00FF) | ((value as u16) << 8),
+            0x04 => write_latch_low(&mut self.timer_a, value),
+            0x05 => write_latch_high(&mut self.timer_a, value),
+            0x06 => write_latch_low(&mut self.timer_b, value),
+            0x07 => write_latch_high(&mut self.timer_b, value),
             0x08 => self.tod_tenths = from_bcd(value) % 10,
             0x09 => self.tod_sec = from_bcd(value) % 60,
             0x0A => self.tod_min = from_bcd(value) % 60,
@@ -346,6 +358,19 @@ impl Default for Cia {
     }
 }
 
+fn write_latch_low(timer: &mut Timer, value: u8) {
+    timer.latch = (timer.latch & 0xFF00) | value as u16;
+}
+
+fn write_latch_high(timer: &mut Timer, value: u8) {
+    timer.latch = (timer.latch & 0x00FF) | ((value as u16) << 8);
+    // 6526: при остановленном таймере запись старшего байта защёлки
+    // загружает счётчик целиком (как в VICE ciat_set_latchhi).
+    if !timer.running {
+        timer.counter = timer.latch;
+    }
+}
+
 fn to_bcd(value: u8) -> u8 {
     ((value / 10) << 4) | (value % 10)
 }
@@ -456,6 +481,21 @@ mod tests {
 
         assert_eq!(cia.read(0x04), 0x33, "TALO — текущий счётчик");
         assert_eq!(cia.read(0x05), 0x12, "TAHI — текущий счётчик");
+    }
+
+    #[test]
+    fn latch_high_write_loads_counter_while_stopped() {
+        let mut cia = Cia::new();
+        assert_eq!(cia.read(0x04), 0xFF, "сброс: TALO=$FF");
+        assert_eq!(cia.read(0x05), 0xFF, "сброс: TAHI=$FF");
+
+        cia.write(0x05, 0x4C); // TAHI при остановленном таймере
+        assert_eq!(cia.read(0x05), 0x4C);
+        assert_eq!(cia.read(0x04), 0xFF);
+
+        cia.write(0x04, 0xC7); // TALO меняет защёлку, но не счётчик
+        assert_eq!(cia.read(0x04), 0xFF);
+        assert_eq!(cia.read(0x05), 0x4C);
     }
 
     #[test]
