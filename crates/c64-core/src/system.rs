@@ -14,6 +14,7 @@ use crate::joystick::{Joystick, JoystickPort};
 use crate::keyboard::Keyboard;
 use crate::roms::Roms;
 use crate::sid::Sid;
+use crate::tape::{Tape, TapeDeck};
 use crate::vic::{Vic, VicBus};
 
 /// Полный PAL-кадр: 63 цикла × 312 строк.
@@ -80,6 +81,7 @@ pub struct System {
     joystick: Joystick,
     cart: Option<Cart>,
     drive: Option<Drive>,
+    tape: Option<TapeDeck>,
     drive_accumulator: u32,
     iec_drive_prev_clock: bool,
     iec_drive_prev_data: bool,
@@ -127,6 +129,7 @@ impl System {
             joystick: Joystick::new(),
             cart,
             drive: None,
+            tape: None,
             drive_accumulator: 0,
             iec_drive_prev_clock: true,
             iec_drive_prev_data: true,
@@ -188,9 +191,26 @@ impl System {
             cart: self.cart.as_ref(),
         };
         self.cpu.reset(&mut bus);
+        if let Some(deck) = &mut self.tape {
+            deck.halt();
+        }
+        self.cia1.set_flag(true);
+        self.cpu
+            .set_port_input(if self.tape.is_some() { 0x00 } else { 0x10 });
     }
 
     pub fn tick(&mut self) {
+        self.cpu
+            .set_port_input(if self.tape.is_some() { 0x00 } else { 0x10 });
+        let tape_motor = self.tape_motor_on();
+        let line_high = self
+            .tape
+            .as_mut()
+            .map(|deck| deck.tick(tape_motor));
+        if let Some(line_high) = line_high {
+            self.cia1.set_flag(line_high);
+        }
+
         let pc = self.cpu.pc();
         if pc != self.last_pc {
             self.last_pc = pc;
@@ -479,6 +499,23 @@ impl System {
 
     pub fn drive_mut(&mut self) -> Option<&mut Drive> {
         self.drive.as_mut()
+    }
+
+    /// Подключает образ ленты; воспроизведение начинается с начала.
+    pub fn attach_tape(&mut self, tape: Tape) {
+        self.tape = Some(TapeDeck::new(tape));
+        self.cia1.set_flag(true);
+    }
+
+    pub fn tape(&self) -> Option<&Tape> {
+        self.tape.as_ref().map(TapeDeck::tape)
+    }
+
+    /// Включён ли мотор datasette выходами порта `$01`.
+    pub fn tape_motor_on(&self) -> bool {
+        self.tape.is_some()
+            && (self.cpu.port_ddr() & 0x20) != 0
+            && (self.cpu.port_value() & 0x20) == 0
     }
 
     fn sync_iec(&mut self) {

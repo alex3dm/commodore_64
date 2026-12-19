@@ -62,6 +62,83 @@ pub struct Tape {
     pulses: Vec<u32>,
 }
 
+/// Проигрыватель datasette поверх импульсов образа.
+pub(crate) struct TapeDeck {
+    tape: Tape,
+    next_edge: usize,
+    wait: u32,
+    low_left: u32,
+    line_high: bool,
+    done: bool,
+}
+
+impl TapeDeck {
+    pub(crate) fn new(tape: Tape) -> Self {
+        let wait = tape.pulses()[0];
+        Self {
+            tape,
+            next_edge: 0,
+            wait,
+            low_left: 0,
+            line_high: true,
+            done: false,
+        }
+    }
+
+    pub(crate) fn tape(&self) -> &Tape {
+        &self.tape
+    }
+
+    /// Один такт CPU. Возвращает высокий ли уровень на линии чтения.
+    pub(crate) fn tick(&mut self, motor_on: bool) -> bool {
+        if !motor_on {
+            self.low_left = 0;
+            self.line_high = true;
+            return true;
+        }
+        if self.done {
+            if self.low_left > 0 {
+                self.low_left -= 1;
+                if self.low_left == 0 {
+                    self.line_high = true;
+                }
+            }
+            return self.line_high;
+        }
+
+        if self.wait > 0 {
+            self.wait -= 1;
+        }
+        if self.low_left > 0 {
+            self.low_left -= 1;
+            if self.low_left == 0 {
+                self.line_high = true;
+            }
+        }
+
+        if self.wait == 0 {
+            self.line_high = false;
+            self.next_edge += 1;
+            if self.next_edge < self.tape.pulses().len() {
+                let next = self.tape.pulses()[self.next_edge];
+                self.wait = next;
+                self.low_left = (next / 2).max(1);
+            } else {
+                self.done = true;
+                self.wait = 0;
+                self.low_left = 1;
+            }
+        }
+        self.line_high
+    }
+
+    /// Останавливает мотор, не сдвигая позицию на ленте.
+    pub(crate) fn halt(&mut self) {
+        self.low_left = 0;
+        self.line_high = true;
+    }
+}
+
 impl Tape {
     pub fn from_file(path: &Path) -> Result<Self, TapeError> {
         let bytes = std::fs::read(path).map_err(|source| TapeError::Read {
@@ -121,5 +198,27 @@ mod tests {
         assert!(Tape::from_pulses(vec![0, 10, 0]).is_err());
         let tape = Tape::from_pulses(vec![0, 10, 20]).unwrap();
         assert_eq!(tape.total_cycles(), 30);
+    }
+
+    #[test]
+    fn deck_emits_edges_on_pulses_and_pauses() {
+        let tape = Tape::from_pulses(vec![0, 10, 20]).unwrap();
+        let mut deck = TapeDeck::new(tape);
+        assert!(deck.tick(false), "без мотора линия высокая");
+        let mut falls = Vec::new();
+        let mut high = deck.tick(true);
+        if !high {
+            falls.push(0);
+        }
+        for cycle in 1..=40 {
+            let next = deck.tick(true);
+            if high && !next {
+                falls.push(cycle);
+            }
+            high = next;
+        }
+        assert_eq!(falls, vec![0, 10, 30]);
+        assert!(deck.tick(false));
+        assert!(deck.tick(true), "после конца ленты линия остаётся высокой");
     }
 }
