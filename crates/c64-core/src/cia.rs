@@ -106,6 +106,7 @@ pub struct Cia {
     sdr: u8,
     input_a: u8,
     input_b: u8,
+    flag_high: bool,
 }
 
 impl Cia {
@@ -131,6 +132,7 @@ impl Cia {
             sdr: 0,
             input_a: 0xFF,
             input_b: 0xFF,
+            flag_high: true,
         }
     }
 
@@ -272,6 +274,14 @@ impl Cia {
 
     pub fn set_input_b(&mut self, value: u8) {
         self.input_b = value;
+    }
+
+    /// Вход `/FLAG`: срабатывает по переходу высокий→низкий.
+    pub fn set_flag(&mut self, high: bool) {
+        if self.flag_high && !high {
+            self.icr_flags |= 0x10;
+        }
+        self.flag_high = high;
     }
 
     pub fn debug_state(&self) -> CiaDebug {
@@ -642,5 +652,30 @@ mod tests {
 
         cia.write(0x0D, 0x01); // бит 7=0: выключить timer A
         assert!(!cia.irq(), "маска timer A должна сброситься");
+    }
+
+    #[test]
+    fn flag_falling_edge_sets_icr_bit4_once() {
+        let mut cia = Cia::new();
+        cia.set_flag(false);
+        assert_ne!(cia.read(0x0D) & 0x10, 0);
+        assert_eq!(cia.read(0x0D) & 0x10, 0);
+        cia.set_flag(false);
+        assert_eq!(cia.read(0x0D) & 0x10, 0, "hold low не даёт новый флаг");
+        cia.set_flag(true);
+        cia.set_flag(false);
+        assert_ne!(cia.read(0x0D) & 0x10, 0);
+    }
+
+    #[test]
+    fn flag_irq_is_masked_by_bit4() {
+        let mut cia = Cia::new();
+        cia.write(0x0D, 0x90);
+        cia.set_flag(false);
+        assert!(cia.irq());
+        let value = cia.read(0x0D);
+        assert_ne!(value & 0x10, 0);
+        assert_ne!(value & 0x80, 0);
+        assert!(!cia.irq());
     }
 }

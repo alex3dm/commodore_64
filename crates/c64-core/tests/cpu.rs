@@ -1268,3 +1268,18 @@ fn indirect_y_store_dummy_read_precedes_write() {
         .expect("нет записи в $0500");
     assert!(read_pos < write_pos, "dummy read должен идти до записи");
 }
+
+#[test]
+fn port_sense_input_overrides_bit4_on_read() {
+    let mut bus = TestBus::new();
+    let mut cpu = Cpu6510::new();
+    // LDA #$37 ; STA $01 ; LDA $01
+    bus.load(0x0200, &[0xA9, 0x37, 0x85, 0x01, 0xA5, 0x01]);
+    bus.start(&mut cpu, 0x0200);
+    cpu.set_port_input(0x00); // PLAY нажата: SENSE=0
+    for _ in 0..3 {
+        run_one(&mut cpu, &mut bus);
+    }
+    assert_eq!(cpu.a(), 0x27, "банкинг сохраняется, bit4 читается с входа");
+    assert_eq!(cpu.port_ddr(), 0x2F);
+}

@@ -186,6 +186,7 @@ pub struct Cpu6510 {
     // Порт $00/$01: направление и данные.
     port_ddr: u8,
     port_data: u8,
+    port_input: u8,
     port_enabled: bool,
 
     cycles: u64,
@@ -230,6 +231,7 @@ impl Cpu6510 {
             p: FLAG_I | FLAG_U,
             port_ddr: 0x2F,
             port_data: 0x37,
+            port_input: 0x10,
             port_enabled,
             cycles: 0,
             instructions: 0,
@@ -260,6 +262,7 @@ impl Cpu6510 {
         self.p = FLAG_I | FLAG_U;
         self.port_ddr = 0x2F;
         self.port_data = 0x37;
+        self.port_input = 0x10;
 
         let lo = self.read(bus, 0xFFFC) as u16;
         let hi = self.read(bus, 0xFFFD) as u16;
@@ -412,6 +415,22 @@ impl Cpu6510 {
 
     pub fn port_value(&self) -> u8 {
         self.port_data
+    }
+
+    pub fn port_ddr(&self) -> u8 {
+        self.port_ddr
+    }
+
+    /// Внешний уровень на входах порта (значим бит 4 — SENSE).
+    pub fn set_port_input(&mut self, input: u8) {
+        self.port_input = input;
+    }
+
+    /// Уровни выводов порта при чтении `$01`.
+    pub fn port_pins(&self) -> u8 {
+        (self.port_data & self.port_ddr)
+            | (self.port_data & !self.port_ddr & !0x10)
+            | (self.port_input & !self.port_ddr & 0x10)
     }
 
     pub fn cycles(&self) -> u64 {
@@ -1790,7 +1809,7 @@ impl Cpu6510 {
         if self.port_enabled {
             match addr {
                 0x0000 => return self.port_ddr,
-                0x0001 => return self.port_data,
+                0x0001 => return self.port_pins(),
                 _ => {}
             }
         }
