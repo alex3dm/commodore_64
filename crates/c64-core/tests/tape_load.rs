@@ -141,6 +141,17 @@ fn wait_loaded(system: &mut System) -> bool {
 }
 
 #[test]
+fn attached_tape_does_not_start_motor_before_load() {
+    let t64 = build_t64(b"TEST            ", 0xC000, &[0x42, 0x43, 0x44]);
+    let mut system = System::new(load_roms());
+    system.attach_tape(Tape::from_bytes(&t64).unwrap());
+    for _ in 0..250 {
+        system.run_frame();
+    }
+    assert!(!system.tape_motor_on(), "лента не должна крутиться сама до LOAD");
+}
+
+#[test]
 fn kernal_loads_t64_program_from_tape() {
     let t64 = build_t64(b"TEST            ", 0xC000, &[0x42, 0x43, 0x44]);
     let mut system = System::new(load_roms());

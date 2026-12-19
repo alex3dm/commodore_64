@@ -187,6 +187,7 @@ pub struct Cpu6510 {
     port_ddr: u8,
     port_data: u8,
     port_input: u8,
+    port_sense_probes: u64,
     port_enabled: bool,
 
     cycles: u64,
@@ -232,6 +233,7 @@ impl Cpu6510 {
             port_ddr: 0x2F,
             port_data: 0x37,
             port_input: 0x10,
+            port_sense_probes: 0,
             port_enabled,
             cycles: 0,
             instructions: 0,
@@ -263,6 +265,7 @@ impl Cpu6510 {
         self.port_ddr = 0x2F;
         self.port_data = 0x37;
         self.port_input = 0x10;
+        self.port_sense_probes = 0;
 
         let lo = self.read(bus, 0xFFFC) as u16;
         let hi = self.read(bus, 0xFFFD) as u16;
@@ -431,6 +434,11 @@ impl Cpu6510 {
         (self.port_data & self.port_ddr)
             | (self.port_data & !self.port_ddr & !0x10)
             | (self.port_input & !self.port_ddr & 0x10)
+    }
+
+    /// Счётчик опросов `BIT $01` с `A = $10` (проверка кнопки PLAY).
+    pub fn port_sense_probes(&self) -> u64 {
+        self.port_sense_probes
     }
 
     pub fn cycles(&self) -> u64 {
@@ -1809,7 +1817,12 @@ impl Cpu6510 {
         if self.port_enabled {
             match addr {
                 0x0000 => return self.port_ddr,
-                0x0001 => return self.port_pins(),
+                0x0001 => {
+                    if self.opcode == 0x24 && self.a == 0x10 {
+                        self.port_sense_probes = self.port_sense_probes.wrapping_add(1);
+                    }
+                    return self.port_pins();
+                }
                 _ => {}
             }
         }

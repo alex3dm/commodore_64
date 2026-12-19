@@ -20,6 +20,8 @@ use crate::vic::{Vic, VicBus};
 /// Полный PAL-кадр: 63 цикла × 312 строк.
 pub const FRAME_CYCLES: u64 = 19_656;
 
+
+
 /// Снимок регистров для монитора и дампов.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuRegisters {
@@ -82,6 +84,8 @@ pub struct System {
     cart: Option<Cart>,
     drive: Option<Drive>,
     tape: Option<TapeDeck>,
+    tape_play_latched: bool,
+    last_sense_probes: u64,
     drive_accumulator: u32,
     iec_drive_prev_clock: bool,
     iec_drive_prev_data: bool,
@@ -130,6 +134,8 @@ impl System {
             cart,
             drive: None,
             tape: None,
+            tape_play_latched: false,
+            last_sense_probes: 0,
             drive_accumulator: 0,
             iec_drive_prev_clock: true,
             iec_drive_prev_data: true,
@@ -195,13 +201,15 @@ impl System {
             deck.halt();
         }
         self.cia1.set_flag(true);
-        self.cpu
-            .set_port_input(if self.tape.is_some() { 0x00 } else { 0x10 });
+        self.tape_play_latched = false;
+        self.last_sense_probes = 0;
+        self.cpu.set_port_input(0x10);
     }
 
     pub fn tick(&mut self) {
+        let sense_low = self.tape.is_some() && self.tape_play_latched;
         self.cpu
-            .set_port_input(if self.tape.is_some() { 0x00 } else { 0x10 });
+            .set_port_input(if sense_low { 0x00 } else { 0x10 });
         let tape_motor = self.tape_motor_on();
         let line_high = self
             .tape
@@ -281,6 +289,14 @@ impl System {
                 cart: self.cart.as_ref(),
             };
             self.cpu.tick(&mut bus);
+        }
+
+        let probes = self.cpu.port_sense_probes();
+        if probes != self.last_sense_probes {
+            self.last_sense_probes = probes;
+            if self.tape.is_some() && !self.tape_play_latched {
+                self.tape_play_latched = true;
+            }
         }
 
         let bank = (!self.cia2.port_a() & 0x03) as u8;
@@ -505,6 +521,9 @@ impl System {
     pub fn attach_tape(&mut self, tape: Tape) {
         self.tape = Some(TapeDeck::new(tape));
         self.cia1.set_flag(true);
+        self.tape_play_latched = false;
+        self.last_sense_probes = self.cpu.port_sense_probes();
+        self.cpu.set_port_input(0x10);
     }
 
     pub fn tape(&self) -> Option<&Tape> {
