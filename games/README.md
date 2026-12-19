@@ -15,13 +15,13 @@
 | Paradroid | `Paradroid (1985)(Graftgold)[cr REM][t +8 REM][a][Docs].d64` | есть |
 | Elite | `ELITE-D.D64` | есть |
 | Uridium | `URIDIUM1.D64` или `Uridium (1986)(Hewson)[cr REM][t +7 REM][a3][Docs].d64` | есть |
-| Wizball | `Wizball.d64` | есть (`WIZBALL.T64` — лента, не используется) |
+| Wizball | `Wizball.d64`, `WIZBALL.T64` | есть (`WIZBALL.T64` грузится через `--tape`) |
 | Turrican II | `TURRI2D0.D64`, `TURRI2D1.D64` | есть |
 | IK+ | `IKPLUS.D64` | есть |
 
-Для Wizball используется `Wizball.d64`; `WIZBALL.T64` — лента, эмулятор
-её не грузит. Maniac Mansion — двухдисковый: `MANIACD0.D64` и
-`MANIACD1.D64`.
+Для Wizball есть `Wizball.d64` и лента `WIZBALL.T64` (запуск с ленты:
+`LOAD"WIZBALL",1`, затем `RUN`; см. пример ниже). Maniac Mansion —
+двухдисковый: `MANIACD0.D64` и `MANIACD1.D64`.
 
 ## Запуск
 
@@ -72,6 +72,10 @@ cargo run --release -p c64-app -- --roms roms \
 # Wizball
 cargo run --release -p c64-app -- --roms roms \
   --disk "games/Wizball.d64"
+
+# Wizball с ленты (в окне: LOAD"WIZBALL",1, затем RUN)
+cargo run --release -p c64-app -- --roms roms \
+  --tape "games/WIZBALL.T64"
 
 # IK+
 cargo run --release -p c64-app -- --roms roms \
