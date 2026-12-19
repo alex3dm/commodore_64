@@ -84,7 +84,8 @@ fn synthesize(entries: &[T64Entry]) -> Result<Tape, TapeError> {
     let mut pulses = vec![0u32];
     for entry in entries {
         if needs_bootstrap(entry) {
-            let loader = build_bootstrap_loader(entry.start);
+            let plan = bootstrap_plan(entry)?;
+            let loader = build_bootstrap_loader(plan);
             let loader_end = 0x0801u16 + loader.len() as u16;
             push_file(&mut pulses, &entry.name, 0x0801, loader_end, &loader);
         }
@@ -101,13 +102,89 @@ fn synthesize(entries: &[T64Entry]) -> Result<Tape, TapeError> {
 /// грузится через маленький загрузчик: он выключает BASIC ROM и повторяет
 /// `LOAD` с устройства 1.
 fn needs_bootstrap(entry: &T64Entry) -> bool {
-    entry.start < 0xA000 && entry.end > 0xA000 && entry.end <= 0xC000
+    entry.start < entry.end
+        && u32::from(entry.start) < 0xC000
+        && u32::from(entry.end) > 0xA000
 }
 
-fn build_bootstrap_loader(start_addr: u16) -> Vec<u8> {
-    let loader_addr = 0xC000u16;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BootstrapPlan {
+    loader_addr: u16,
+    target: u16,
+    restore_bank: bool,
+}
+
+fn bootstrap_plan(entry: &T64Entry) -> Result<BootstrapPlan, TapeError> {
+    let target = bootstrap_jump_target(entry)?;
+    let loader_addr = choose_loader_addr(entry)?;
+    Ok(BootstrapPlan {
+        loader_addr,
+        target,
+        restore_bank: entry.start < 0xA000,
+    })
+}
+
+/// Для обычного PRG с BASIC-заглушкой `SYS N` прыгаем на N (машинный код
+/// игры): прямой прыжок на `$0801` выполнял бы байты BASIC-заголовка.
+fn bootstrap_jump_target(entry: &T64Entry) -> Result<u16, TapeError> {
+    if entry.start != 0x0801 {
+        return Ok(entry.start);
+    }
+    if entry.data.get(4) == Some(&0x9E) {
+        let mut value = 0u32;
+        let mut digits = 0;
+        for &byte in &entry.data[5..] {
+            if byte == 0 {
+                break;
+            }
+            if !byte.is_ascii_digit() {
+                return Err(TapeError::InvalidT64(
+                    "некорректный SYS в BASIC-заглушке".into(),
+                ));
+            }
+            value = value
+                .checked_mul(10)
+                .and_then(|value| value.checked_add(u32::from(byte - b'0')))
+                .filter(|&value| value <= 0xFFFF)
+                .ok_or_else(|| TapeError::InvalidT64("SYS вне диапазона".into()))?;
+            digits += 1;
+        }
+        if digits == 0 {
+            return Err(TapeError::InvalidT64(
+                "пустой SYS в BASIC-заглушке".into(),
+            ));
+        }
+        return Ok(value as u16);
+    }
+    if entry.data.starts_with(&[0x0B, 0x08]) {
+        return Err(TapeError::InvalidT64(
+            "BASIC-программа под BASIC ROM без SYS не поддерживается".into(),
+        ));
+    }
+    Ok(entry.start)
+}
+
+fn choose_loader_addr(entry: &T64Entry) -> Result<u16, TapeError> {
+    let candidates = (0xC000u16..=0xCF00)
+        .step_by(0x100)
+        .chain(std::iter::once(0x0300))
+        .chain(std::iter::once(0x0200));
+    for page in candidates {
+        let page_start = u32::from(page);
+        let page_end = page_start + 0x100;
+        if page_end <= u32::from(entry.start) || page_start >= u32::from(entry.end) {
+            return Ok(page);
+        }
+    }
+    Err(TapeError::InvalidT64(
+        "нет безопасного места для загрузчика".into(),
+    ))
+}
+
+fn build_bootstrap_loader(plan: BootstrapPlan) -> Vec<u8> {
+    let loader_addr = plan.loader_addr;
     let source_addr = 0x081Du16;
-    let root = vec![
+    let mut root = vec![
         0xAD, 0x01, 0x00, // LDA $0001
         0x29, 0xFE, // AND #$FE (BASIC ROM off)
         0x8D, 0x01, 0x00, // STA $0001
@@ -120,11 +197,18 @@ fn build_bootstrap_loader(start_addr: u16) -> Vec<u8> {
         0xA2, 0x00, // LDX #0
         0xA0, 0x00, // LDY #0
         0x20, 0xD5, 0xFF, // JSR $FFD5 (KERNAL LOAD)
-        0xA9, 0x37, // LDA #$37 (вернуть BASIC/KERNAL/IO)
-        0x85, 0x01, // STA $01
-        0x4C, start_addr as u8, (start_addr >> 8) as u8, // JMP start
     ];
-    debug_assert_eq!(root.len(), 34);
+    if plan.restore_bank {
+        root.extend_from_slice(&[
+            0xA9, 0x37, // LDA #$37 (вернуть BASIC/KERNAL/IO)
+            0x85, 0x01, // STA $01
+        ]);
+    }
+    root.extend_from_slice(&[
+        0x4C,
+        plan.target as u8,
+        (plan.target >> 8) as u8, // JMP target
+    ]);
     let mut prg = vec![
         0x0B, 0x08, // ссылка на конец строки
         0x0A, 0x00, // номер строки 10
@@ -136,7 +220,7 @@ fn build_bootstrap_loader(start_addr: u16) -> Vec<u8> {
         0xBD, source_addr as u8, (source_addr >> 8) as u8, // LDA source,X
         0x9D, loader_addr as u8, (loader_addr >> 8) as u8, // STA loader,X
         0xE8, // INX
-        0xE0, root.len() as u8, // CPX #32
+        0xE0, root.len() as u8, // CPX #len
         0xD0, 0xF5, // BNE copy (на 0x080F)
         0x4C, loader_addr as u8, (loader_addr >> 8) as u8, // JMP loader
     ]);
@@ -204,7 +288,23 @@ fn encode_byte(pulses: &mut Vec<u32>, value: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::Bus;
+    use crate::cpu::Cpu6510;
     use crate::tape::{Tape, TapeError};
+
+    struct MockBus {
+        ram: Box<[u8; 65536]>,
+    }
+
+    impl Bus for MockBus {
+        fn read(&mut self, addr: u16) -> u8 {
+            self.ram[addr as usize]
+        }
+
+        fn write(&mut self, addr: u16, value: u8) {
+            self.ram[addr as usize] = value;
+        }
+    }
 
     fn make_t64(entries: &[(&[u8; 16], u16, &[u8])]) -> Vec<u8> {
         let count = entries.len() as u16;
@@ -382,5 +482,108 @@ mod tests {
         assert_eq!(payload[0], 3);
         assert_eq!(&payload[1..5], &[0x01, 0x08, 0x3F, 0x08]);
         assert_eq!(&payload[5..21], b"GAME            ");
+    }
+
+    #[test]
+    fn bootstrap_plan_handles_overlap_and_relocates_loader() {
+        let entry_in_rom = T64Entry {
+            name: *b"TEST            ",
+            start: 0xA000,
+            end: 0xA020,
+            data: vec![0x60; 0x20],
+        };
+        assert!(needs_bootstrap(&entry_in_rom));
+        assert_eq!(
+            bootstrap_plan(&entry_in_rom).unwrap(),
+            BootstrapPlan {
+                loader_addr: 0xC000,
+                target: 0xA000,
+                restore_bank: false,
+            }
+        );
+
+        let entry_over_c000 = T64Entry {
+            name: *b"TEST            ",
+            start: 0x0801,
+            end: 0xC900,
+            data: vec![0xEA; 0xC0FF],
+        };
+        assert!(needs_bootstrap(&entry_over_c000));
+        let plan = bootstrap_plan(&entry_over_c000).unwrap();
+        assert_eq!(plan.loader_addr, 0xC900);
+        assert_eq!(plan.target, 0x0801);
+        assert!(plan.restore_bank);
+    }
+
+    #[test]
+    fn bootstrap_jump_target_uses_sys_stub_and_rejects_plain_basic() {
+        let mut stub = vec![0xEAu8; 0x20];
+        stub[..12].copy_from_slice(&[
+            0x0B, 0x08, 0x0A, 0x00, 0x9E, b'2', b'0', b'6', b'1', 0x00, 0x00, 0x00,
+        ]);
+        let entry = T64Entry {
+            name: *b"TEST            ",
+            start: 0x0801,
+            end: 0x0821,
+            data: stub,
+        };
+        assert_eq!(bootstrap_jump_target(&entry).unwrap(), 0x080D);
+
+        let wizball_like = T64Entry {
+            name: *b"TEST            ",
+            start: 0x0801,
+            end: 0x0810,
+            data: vec![
+                0x0B, 0x08, 0x90, 0x06, 0x9E, b'2', b'0', b'4', b'9', 0x00, 0xA0, 0x00,
+                0x78, 0xE6, 0x01, 0xB9,
+            ],
+        };
+        assert_eq!(bootstrap_jump_target(&wizball_like).unwrap(), 0x0801);
+
+        let plain_basic = T64Entry {
+            name: *b"TEST            ",
+            start: 0x0801,
+            end: 0x0810,
+            data: vec![0x0B, 0x08, 0x0A, 0x00, 0x99, 0x22, 0x41, 0x22, 0x00, 0, 0, 0, 0, 0, 0, 0],
+        };
+        assert!(matches!(
+            bootstrap_jump_target(&plain_basic).unwrap_err(),
+            TapeError::InvalidT64(_)
+        ));
+    }
+
+    #[test]
+    fn bootstrap_loader_copies_calls_kernal_and_jumps() {
+        for restore_bank in [true, false] {
+            let plan = BootstrapPlan {
+                loader_addr: 0xC000,
+                target: if restore_bank { 0x0801 } else { 0xA000 },
+                restore_bank,
+            };
+            let prg = build_bootstrap_loader(plan);
+            let mut bus = MockBus {
+                ram: Box::new([0u8; 65536]),
+            };
+            bus.ram[0x0801..0x0801 + prg.len()].copy_from_slice(&prg);
+            // LDA #$AA ; STA $02FF ; RTS
+            let kernal_stub = [0xA9, 0xAA, 0x8D, 0xFF, 0x02, 0x60];
+            bus.ram[0xFFD5..0xFFD5 + kernal_stub.len()].copy_from_slice(&kernal_stub);
+
+            let mut cpu = Cpu6510::new();
+            cpu.set_pc(0x080D);
+            let mut reached = false;
+            for _ in 0..10_000 {
+                cpu.tick(&mut bus);
+                if cpu.pc() == plan.target {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "загрузчик не дошёл до цели");
+            assert_eq!(bus.ram[0x02FF], 0xAA, "KERNAL LOAD не вызван");
+            let root = &prg[28..];
+            assert_eq!(&bus.ram[0xC000..0xC000 + root.len()], root);
+            assert_eq!(cpu.port_value() & 0x01 != 0, restore_bank);
+        }
     }
 }

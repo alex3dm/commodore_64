@@ -65,16 +65,28 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Tape, TapeError> {
     let mut edges = Vec::new();
     let mut state_high = true;
     let mut prev: Option<f32> = None;
+    let mut falling_zero: Option<f64> = None;
     for (index, &sample) in centered.iter().enumerate() {
+        if let Some(previous) = prev {
+            if state_high && previous >= 0.0 && sample < 0.0 {
+                let fraction = if previous > 0.0 {
+                    f64::from(previous) / f64::from(previous - sample)
+                } else {
+                    0.0
+                };
+                falling_zero = Some((index - 1) as f64 + fraction);
+            }
+        }
         if sample > high_threshold {
             state_high = true;
+            falling_zero = None;
         } else if sample < low_threshold && state_high {
-            let time = match prev {
-                Some(previous) if previous > 0.0 && sample < 0.0 => {
-                    (index as f64 - 1.0) + (previous / (previous - sample)) as f64
-                }
-                Some(_) => index as f64,
-                None => 0.0,
+            let time = if let Some(zero) = falling_zero.take() {
+                zero
+            } else if prev.is_none() {
+                0.0
+            } else {
+                index as f64
             };
             edges.push(time);
             state_high = false;
@@ -271,6 +283,33 @@ mod tests {
         for (got, expected) in tape.pulses()[1..].iter().zip(periods) {
             assert!(
                 (*got as i64 - expected as i64).abs() <= 15,
+                "{got} vs {expected}"
+            );
+        }
+    }
+
+    fn smooth(samples: &[f32]) -> Vec<f32> {
+        let mut out = samples.to_vec();
+        for index in 1..samples.len() - 1 {
+            out[index] =
+                0.25 * samples[index - 1] + 0.5 * samples[index] + 0.25 * samples[index + 1];
+        }
+        out
+    }
+
+    #[test]
+    fn interpolates_zero_crossings_of_smoothed_wave() {
+        let periods = [384u32, 528, 160, 128, 192];
+        let mut raw = square_wave(&periods, 48_000);
+        for _ in 0..4 {
+            raw = smooth(&raw);
+        }
+        let wav = wav_from_f32(1, 48_000, 16, &raw);
+        let tape = Tape::from_bytes(&wav).unwrap();
+        assert_eq!(tape.pulses().len(), periods.len() + 1);
+        for (got, expected) in tape.pulses()[1..].iter().zip(periods) {
+            assert!(
+                (*got as i64 - expected as i64).abs() <= 12,
                 "{got} vs {expected}"
             );
         }
