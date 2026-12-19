@@ -20,5 +20,6 @@ pub mod memory;
 pub mod roms;
 pub mod sid;
 pub mod system;
+pub mod tape;
 pub mod via6522;
 pub mod vic;
