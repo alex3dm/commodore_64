@@ -460,7 +460,10 @@ impl ApplicationHandler for App {
 
         let now = Instant::now();
         if now >= self.next_frame {
-            let motor = self.system.drive().is_some_and(|drive| drive.motor());
+            let motor = any_motor_active(
+                self.system.drive().is_some_and(|drive| drive.motor()),
+                self.system.tape_motor_on(),
+            );
             let frames = frames_per_tick(motor, !self.config.no_warp);
 
             if frames > 1 {
@@ -505,6 +508,10 @@ fn frames_per_tick(motor: bool, warp_enabled: bool) -> usize {
     } else {
         1
     }
+}
+
+fn any_motor_active(drive_motor: bool, tape_motor: bool) -> bool {
+    drive_motor || tape_motor
 }
 
 fn is_fullscreen_toggle(code: KeyCode, command: bool) -> bool {
@@ -728,6 +735,14 @@ mod tests {
         assert_eq!(frames_per_tick(false, true), 1);
         assert_eq!(frames_per_tick(true, false), 1);
         assert_eq!(frames_per_tick(false, false), 1);
+    }
+
+    #[test]
+    fn any_motor_active_includes_tape() {
+        assert!(any_motor_active(true, false));
+        assert!(any_motor_active(false, true));
+        assert!(any_motor_active(true, true));
+        assert!(!any_motor_active(false, false));
     }
 
     #[test]

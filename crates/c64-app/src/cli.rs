@@ -24,6 +24,7 @@ pub struct CliConfig {
     pub no_warp: bool,
     pub disks: Vec<PathBuf>,
     pub save_disks: Vec<PathBuf>,
+    pub tape: Option<PathBuf>,
 }
 
 /// Ошибка разбора аргументов.
@@ -97,6 +98,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
         no_warp: false,
         disks: Vec::new(),
         save_disks: Vec::new(),
+        tape: None,
     };
 
     let mut args = args.into_iter();
@@ -119,6 +121,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliConfig, 
                     .next()
                     .ok_or_else(|| CliError::MissingValue("--save-disk".into()))?;
                 config.save_disks.push(PathBuf::from(value));
+            }
+            "--tape" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| CliError::MissingValue("--tape".into()))?;
+                config.tape = Some(PathBuf::from(value));
             }
             "--cart" => {
                 let value = args
@@ -241,6 +249,19 @@ mod tests {
         assert!(!cfg.no_warp);
         assert!(cfg.disks.is_empty());
         assert!(cfg.save_disks.is_empty());
+        assert_eq!(cfg.tape, None);
+    }
+
+    #[test]
+    fn tape_path_is_parsed() {
+        let cfg = parse_args([String::from("--tape"), String::from("game.tap")]).unwrap();
+        assert_eq!(cfg.tape, Some(PathBuf::from("game.tap")));
+    }
+
+    #[test]
+    fn missing_value_for_tape_is_an_error() {
+        let err = parse_args([String::from("--tape")]).unwrap_err();
+        assert_eq!(err, CliError::MissingValue("--tape".into()));
     }
 
     #[test]

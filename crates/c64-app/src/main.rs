@@ -25,7 +25,7 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("{error}");
             eprintln!(
-                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--fullscreen] [--no-warp] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE]... [--save-disk FILE]... [--dump-dir DIR] [--trace N] [--monitor]"
+                "использование: c64-app [--roms DIR] [--headless] [--frames N] [--screenshot FILE] [--scale N] [--fullscreen] [--no-warp] [--demo-tune] [--sid-model 6581|8580] [--wav FILE] [--cart FILE | --demo-cart] [--disk FILE]... [--save-disk FILE]... [--tape FILE] [--dump-dir DIR] [--trace N] [--monitor]"
             );
             return ExitCode::from(2);
         }
@@ -48,6 +48,16 @@ fn main() -> ExitCode {
     };
     let mut system = System::new_with_cart(roms, cart);
     system.sid_mut().set_model(config.sid_model);
+    if let Some(path) = &config.tape {
+        let tape = match c64_core::tape::Tape::from_file(path) {
+            Ok(tape) => tape,
+            Err(error) => {
+                eprintln!("лента: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        system.attach_tape(tape);
+    }
 
     let mut disks = match disks::DiskSet::prepare(&config.disks, &config.save_disks) {
         Ok(disks) => disks,

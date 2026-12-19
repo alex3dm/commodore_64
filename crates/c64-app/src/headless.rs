@@ -165,6 +165,7 @@ mod tests {
             no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
+            tape: None,
         };
 
         run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
@@ -199,6 +200,7 @@ mod tests {
             no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
+            tape: None,
         };
 
         run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
@@ -239,6 +241,7 @@ mod tests {
             no_warp: false,
             disks: Vec::new(),
             save_disks: Vec::new(),
+            tape: None,
         };
 
         run_headless(config, system, DiskSet::prepare(&[], &[]).unwrap()).unwrap();
