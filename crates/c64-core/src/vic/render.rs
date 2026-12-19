@@ -15,6 +15,11 @@ pub(super) fn render_line(vic: &mut Vic, y: u16, bus: &VicBus) {
         return;
     };
     let window = border::window_for(vic, geometry);
+    let yscroll = (vic.regs[0x11] & 0x07) as u16;
+    let (row, line_in_char) = char_position(y, yscroll, window.rows);
+    vic.display_state = true;
+    vic.vc_base = row * 40;
+    vic.rc = line_in_char as u8;
 
     for chunk in 0..(window.width / 8) {
         render_chunk(vic, y, chunk as u8, bus);
@@ -50,13 +55,23 @@ pub(super) fn render_chunk(vic: &mut Vic, y: u16, chunk: u8, bus: &VicBus) {
         return;
     }
 
+    if !vic.display_state {
+        for x in x_start..x_end {
+            vic.framebuffer
+                .set(x as usize, fb_y as usize, PALETTE[background]);
+            vic.line_foreground[x as usize] = false;
+        }
+        return;
+    }
+
     let ecm = vic.regs[0x11] & 0x40 != 0;
     let bmm = vic.regs[0x11] & 0x20 != 0;
     let mcm = vic.regs[0x16] & 0x10 != 0;
     let bitmap_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 3) as u16 & 0x01) << 13);
-    let (row, line_in_char) = char_position(y, window.yscroll, window.rows);
+    let row = ((vic.vc_base / 40) % window.rows) as u16;
+    let line_in_char = vic.rc as u16;
     let invalid = ecm && (bmm || mcm);
 
     for x in x_start..x_end {
@@ -110,15 +125,9 @@ pub(super) fn render_chunk(vic: &mut Vic, y: u16, chunk: u8, bus: &VicBus) {
     }
 }
 
-/// Позиция знакоместа для raster-линии: (номер строки, линия в глифе).
-///
-/// Отсчёт идёт от первого badline (`0x30 + YSCROLL`), а не от координаты
-/// framebuffer: иначе верхние строки рисуют матрицу прошлого кадра и
-/// текст двоится. `saturating_sub` покрывает линии до первого badline.
-///
-/// Известные упрощения: при YSCROLL 4..7 линии до первого badline
-/// повторяют линию 0, а при RSEL=0 неполная нижняя строка заворачивается
-/// по модулю `rows`.
+/// Позиция знакоместа для raster-линии (только для тестового рендера
+/// целой строки в обход тактового автомата VIC).
+#[cfg(test)]
 fn char_position(raster: u16, yscroll: u16, rows: u16) -> (u16, u16) {
     let delta = raster.saturating_sub(0x30 + yscroll);
     ((delta / 8) % rows, delta % 8)
@@ -126,16 +135,12 @@ fn char_position(raster: u16, yscroll: u16, rows: u16) -> (u16, u16) {
 
 /// c-access на badline: заполняет видео-матрицу и color RAM на строку.
 pub(super) fn fill_matrix(vic: &mut Vic, bus: &VicBus) {
-    let rsel = vic.regs[0x11] & 0x08 != 0;
-    let rows = if rsel { 25 } else { 24 };
-    let yscroll = (vic.regs[0x11] & 0x07) as u16;
-    let (row, _) = char_position(vic.raster, yscroll, rows);
     let screen_base = bus
         .bank_base
         .wrapping_add(((vic.regs[0x18] >> 4) as u16 & 0x0F) << 10);
 
     for col in 0..40usize {
-        let screen_index = row as usize * 40 + col;
+        let screen_index = (vic.vc_base as usize + col) & 0x03FF;
         vic.video_matrix[col] =
             bus.ram[(screen_base as usize + screen_index) & 0xFFFF];
         vic.color_matrix[col] = bus.color_ram[screen_index & 0x3FF] & 0x0F;
@@ -294,6 +299,9 @@ mod tests {
         vic.video_matrix[0] = 1;
         vic.color_matrix[0] = 1;
         vic.line_geometry = border::geometry(&vic);
+        vic.display_state = true;
+        vic.vc_base = 0;
+        vic.rc = 0;
 
         for chunk in 0..40 {
             render_chunk(&mut vic, 51, chunk, &bus);

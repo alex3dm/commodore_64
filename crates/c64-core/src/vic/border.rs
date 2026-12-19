@@ -12,7 +12,6 @@ pub(super) struct Window {
     pub(super) width: u16,
     pub(super) rows: u16,
     pub(super) cols: u16,
-    pub(super) yscroll: u16,
     pub(super) xscroll: u16,
 }
 
@@ -79,7 +78,6 @@ pub(super) fn window_for(vic: &Vic, geometry: Geometry) -> Window {
         width: geometry.width,
         rows: geometry.rows,
         cols: geometry.cols,
-        yscroll: (vic.regs[0x11] & 0x07) as u16,
         xscroll: (vic.regs[0x16] & 0x07) as u16,
     }
 }

@@ -55,6 +55,9 @@ pub struct Vic {
     rdy_low: bool,
     pub(super) video_matrix: [u8; 40],
     pub(super) color_matrix: [u8; 40],
+    pub(super) display_state: bool,
+    pub(super) vc_base: u16,
+    pub(super) rc: u8,
     sprite_sprite_collisions: u8,
     sprite_data_collisions: u8,
     frame_complete: bool,
@@ -79,6 +82,9 @@ impl Vic {
             rdy_low: false,
             video_matrix: [0; 40],
             color_matrix: [0; 40],
+            display_state: false,
+            vc_base: 0,
+            rc: 0,
             sprite_sprite_collisions: 0,
             sprite_data_collisions: 0,
             frame_complete: false,
@@ -102,6 +108,9 @@ impl Vic {
         self.rdy_low = false;
         self.video_matrix = [0; 40];
         self.color_matrix = [0; 40];
+        self.display_state = false;
+        self.vc_base = 0;
+        self.rc = 0;
         self.sprite_sprite_collisions = 0;
         self.sprite_data_collisions = 0;
         self.frame_complete = false;
@@ -175,9 +184,13 @@ impl Vic {
         if self.cycle == 0 {
             self.line_foreground.fill(false);
             self.line_geometry = border::geometry(self);
-            if self.badline {
-                render::fill_matrix(self, bus);
-            }
+        }
+        // Такт 14: переход idle → display по условию badline, сброс RC и
+        // c-access (заполнение видео-матрицы).
+        if self.cycle == 14 && self.badline_condition() {
+            self.display_state = true;
+            self.rc = 0;
+            render::fill_matrix(self, bus);
         }
 
         let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
@@ -194,6 +207,23 @@ impl Vic {
         match screen_chunk {
             Some(chunk) => render::render_chunk(self, self.raster, chunk, bus),
             None => border::paint_cycle(self, fb_y, self.cycle),
+        }
+        // Такт 58: RC=7 завершает текстовую строку (VCBASE=VC) и при
+        // отсутствии badline переводит VIC в idle до следующей badline.
+        if self.cycle == 58 {
+            let was_display = self.display_state;
+            if self.rc == 7 {
+                if was_display {
+                    self.vc_base = (self.vc_base + 40) & 0x03FF;
+                }
+                self.display_state = false;
+            }
+            if self.badline_condition() {
+                self.display_state = true;
+            }
+            if self.display_state {
+                self.rc = (self.rc + 1) & 7;
+            }
         }
         if self.cycle == 54 && self.line_geometry.is_some() {
             let foreground = self.line_foreground;
@@ -223,6 +253,9 @@ impl Vic {
                 self.frame_complete = true;
                 self.frame_count += 1;
                 self.write_log_previous = std::mem::take(&mut self.write_log_current);
+                self.display_state = false;
+                self.vc_base = 0;
+                self.rc = 0;
             }
             self.badline = self.badline_condition();
         }
@@ -468,6 +501,48 @@ mod tests {
         assert_eq!(vic.framebuffer().get(31, 35), PALETTE[2]);
         assert_eq!(vic.framebuffer().get(352, 35), PALETTE[2]);
         assert_eq!(vic.framebuffer().get(383, 35), PALETTE[2]);
+    }
+
+    #[test]
+    fn yscroll_split_hides_badline_and_keeps_rc_stable() {
+        let mut ram = [0u8; 65536];
+        let mut color_ram = [0u8; 1024];
+        let mut chargen = [0u8; 4096];
+        // Строка 0 экрана — символ 1 (заполнена только 7-я линия глифа),
+        // строка 1 — символ 2 (линия 0 = 0x80, остальные пустые).
+        ram[0x0400..0x0428].fill(1);
+        ram[0x0428..0x0450].fill(2);
+        color_ram[0..40].fill(1);
+        color_ram[40..80].fill(2);
+        chargen[8 + 7] = 0xFF;
+        chargen[16] = 0x80;
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B); // DEN + RSEL + yscroll=3
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x06);
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        while vic.raster() < 61 {
+            if vic.raster() == 58 && vic.cycle_in_line() == 39 {
+                // Как в Maniac Mansion: меняем YSCROLL перед плохой
+                // строкой 59, чтобы подавить c-access.
+                vic.write_register(0xD011, 0x1C);
+            }
+            vic.tick(&mut bus);
+        }
+
+        // Raster 58 (fb 42) — последняя линия строки 0: RC=7 на всю ширину,
+        // хотя YSCROLL уже изменён в середине строки.
+        assert_eq!(vic.framebuffer().get(32, 42), PALETTE[1]);
+        assert_eq!(vic.framebuffer().get(330, 42), PALETTE[1]);
+        // Raster 59 (fb 43) — idle-строка: фон, без старой матрицы.
+        assert_eq!(vic.framebuffer().get(32, 43), PALETTE[6]);
+        // Raster 60 (fb 44) — новая badline: строка 1, RC=0.
+        assert_eq!(vic.framebuffer().get(32, 44), PALETTE[2]);
+        assert_eq!(vic.framebuffer().get(33, 44), PALETTE[6]);
     }
 
     #[test]
