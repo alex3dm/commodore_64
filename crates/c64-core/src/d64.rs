@@ -48,6 +48,13 @@ impl D64 {
 
     /// Проверяет каталог и цепочки файлов на выход за диск и циклы.
     pub fn validate(&self) -> Result<(), D64Error> {
+        // Защищённые/нестандартные образы (например, вторая сторона
+        // Maniac Mansion) не имеют обычной BAM и каталога DOS. Для них
+        // секторы читает сама 1541 (в том числе командами прямого доступа),
+        // поэтому проверять файловую систему хоста нечего.
+        if !self.has_standard_bam() {
+            return Ok(());
+        }
         let mut track = 18u8;
         let mut sector = 1u8;
         let mut visited = 0;
@@ -75,6 +82,11 @@ impl D64 {
                 return Err(D64Error::Invalid("цикл каталога".into()));
             }
         }
+    }
+
+    fn has_standard_bam(&self) -> bool {
+        self.sector(18, 0)
+            .is_some_and(|bam| bam[0] == 18 && bam[1] == 1)
     }
 
     fn validate_chain(&self, mut track: u8, mut sector: u8) -> Result<(), D64Error> {
@@ -560,9 +572,17 @@ mod tests {
         assert!(disk.write_sector(1, 99, &[0; 256]).is_err());
     }
 
+    fn set_standard_bam(bytes: &mut [u8]) {
+        let bam = D64::track_offset(18);
+        bytes[bam] = 18;
+        bytes[bam + 1] = 1;
+        bytes[bam + 2] = b'A';
+    }
+
     #[test]
-    fn d64_rejects_broken_chains() {
+    fn d64_rejects_broken_chains_in_standard_images() {
         let mut bytes = vec![0u8; D64_SIZE];
+        set_standard_bam(&mut bytes);
         let dir = D64::track_offset(18) + 256;
         bytes[dir] = 0;
         bytes[dir + 1] = 0xFF;
@@ -570,6 +590,17 @@ mod tests {
         bytes[dir + 3] = 99; // нет такой дорожки
         bytes[dir + 4] = 0;
         assert!(D64::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn d64_accepts_protected_image_without_standard_bam() {
+        let mut bytes = vec![0u8; D64_SIZE];
+        let bam = D64::track_offset(18);
+        bytes[bam..bam + 4].copy_from_slice(&[0x25, 0x01, 0x8A, 0xFF]);
+        let dir = D64::track_offset(18) + 256;
+        bytes[dir..dir + 8].copy_from_slice(&[0x81, 0x14, 0x81, 0xFF, 0x82, 0x14, 0x82, 0xFF]);
+        let disk = D64::from_bytes(&bytes).unwrap();
+        assert_eq!(&disk.sector(18, 0).unwrap()[..2], &[0x25, 0x01]);
     }
 
     fn set_entry(
@@ -635,6 +666,7 @@ mod tests {
     #[test]
     fn deleted_entry_does_not_hide_broken_live_chain() {
         let mut bytes = vec![0u8; D64_SIZE];
+        set_standard_bam(&mut bytes);
         let dir = D64::track_offset(18) + 256;
         bytes[dir] = 0;
         bytes[dir + 1] = 0xFF;
