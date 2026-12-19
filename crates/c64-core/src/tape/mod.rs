@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod tap;
+mod wav;
 
 /// Частота PAL-такта CPU C64.
 pub const PAL_CPU_HZ: f64 = 985_248.0;
@@ -72,6 +73,12 @@ impl Tape {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TapeError> {
         if bytes.starts_with(b"C64-TAPE-RAW") {
             return tap::parse(bytes);
+        }
+        if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+            return wav::decode(bytes);
+        }
+        if bytes.starts_with(b"RIFF") {
+            return Err(TapeError::InvalidWav("нет сигнатуры WAVE".into()));
         }
         Err(TapeError::UnknownFormat)
     }
