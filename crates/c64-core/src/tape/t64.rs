@@ -83,21 +83,84 @@ fn parse_entries(bytes: &[u8]) -> Result<Vec<T64Entry>, TapeError> {
 fn synthesize(entries: &[T64Entry]) -> Result<Tape, TapeError> {
     let mut pulses = vec![0u32];
     for entry in entries {
-        let mut header = [0x20u8; 192];
-        header[0] = 3;
-        header[1..3].copy_from_slice(&entry.start.to_le_bytes());
-        header[3..5].copy_from_slice(&entry.end.to_le_bytes());
-        header[5..21].copy_from_slice(&entry.name);
-
-        push_block(&mut pulses, HEADER_PILOT as usize, 0x80, &header);
-        push_block(&mut pulses, REPEAT_PILOT as usize, 0x00, &header);
-        push_block(&mut pulses, DATA_PILOT as usize, 0x80, &entry.data);
-        push_block(&mut pulses, REPEAT_PILOT as usize, 0x00, &entry.data);
+        if needs_bootstrap(entry) {
+            let loader = build_bootstrap_loader(entry.start);
+            let loader_end = 0x0801u16 + loader.len() as u16;
+            push_file(&mut pulses, &entry.name, 0x0801, loader_end, &loader);
+        }
+        push_file(&mut pulses, &entry.name, entry.start, entry.end, &entry.data);
     }
     for _ in 0..TRAILER {
         pulses.push(SHORT);
     }
     Tape::from_pulses(pulses).map_err(|error| TapeError::InvalidT64(error.to_string()))
+}
+
+/// Штатный KERNAL читает память под BASIC ROM при проверке контрольной
+/// суммы и видит там ROM, поэтому PRG, заходящий в `$A000..$BFFF`,
+/// грузится через маленький загрузчик: он выключает BASIC ROM и повторяет
+/// `LOAD` с устройства 1.
+fn needs_bootstrap(entry: &T64Entry) -> bool {
+    entry.start < 0xA000 && entry.end > 0xA000 && entry.end <= 0xC000
+}
+
+fn build_bootstrap_loader(start_addr: u16) -> Vec<u8> {
+    let loader_addr = 0xC000u16;
+    let source_addr = 0x081Du16;
+    let root = vec![
+        0xAD, 0x01, 0x00, // LDA $0001
+        0x29, 0xFE, // AND #$FE (BASIC ROM off)
+        0x8D, 0x01, 0x00, // STA $0001
+        0xA9, 0x00, // LDA #0
+        0x85, 0xB7, // STA $B7 (FNLEN=0: любой файл)
+        0xA9, 0x01, // LDA #1
+        0x85, 0xBA, // STA $BA (устройство 1)
+        0x85, 0xB9, // STA $B9 (SA=1)
+        0xA9, 0x00, // LDA #0 (загрузка)
+        0xA2, 0x00, // LDX #0
+        0xA0, 0x00, // LDY #0
+        0x20, 0xD5, 0xFF, // JSR $FFD5 (KERNAL LOAD)
+        0xA9, 0x37, // LDA #$37 (вернуть BASIC/KERNAL/IO)
+        0x85, 0x01, // STA $01
+        0x4C, start_addr as u8, (start_addr >> 8) as u8, // JMP start
+    ];
+    debug_assert_eq!(root.len(), 34);
+    let mut prg = vec![
+        0x0B, 0x08, // ссылка на конец строки
+        0x0A, 0x00, // номер строки 10
+        0x9E, b'2', b'0', b'6', b'1', 0x00, // SYS 2061
+        0x00, 0x00, // конец BASIC-программы
+    ];
+    prg.extend_from_slice(&[
+        0xA2, 0x00, // LDX #0
+        0xBD, source_addr as u8, (source_addr >> 8) as u8, // LDA source,X
+        0x9D, loader_addr as u8, (loader_addr >> 8) as u8, // STA loader,X
+        0xE8, // INX
+        0xE0, root.len() as u8, // CPX #32
+        0xD0, 0xF5, // BNE copy (на 0x080F)
+        0x4C, loader_addr as u8, (loader_addr >> 8) as u8, // JMP loader
+    ]);
+    prg.extend_from_slice(&root);
+    prg
+}
+
+fn push_file(
+    pulses: &mut Vec<u32>,
+    name: &[u8; 16],
+    start: u16,
+    end: u16,
+    data: &[u8],
+) {
+    let mut header = [0x20u8; 192];
+    header[0] = 3;
+    header[1..3].copy_from_slice(&start.to_le_bytes());
+    header[3..5].copy_from_slice(&end.to_le_bytes());
+    header[5..21].copy_from_slice(name);
+
+    push_block(pulses, HEADER_PILOT as usize, 0x80, &header);
+    push_block(pulses, REPEAT_PILOT as usize, 0x00, &header);
+    push_block(pulses, DATA_PILOT as usize, 0x80, data);
+    push_block(pulses, REPEAT_PILOT as usize, 0x00, data);
 }
 
 fn push_block(pulses: &mut Vec<u32>, pilot: usize, countdown_base: u8, payload: &[u8]) {
@@ -307,5 +370,17 @@ mod tests {
 
         skip_short(&mut rest, TRAILER as usize);
         assert!(rest.is_empty(), "лишние импульсы после трейлера");
+    }
+
+    #[test]
+    fn synthesizes_bootstrap_for_program_over_basic_rom() {
+        let bytes = make_t64(&[(b"GAME            ", 0x9FFC, &[1, 2, 3, 4, 5, 6, 7, 8])]);
+        let tape = Tape::from_bytes(&bytes).unwrap();
+        let periods = &tape.pulses()[1..];
+        let mut rest = &periods[HEADER_PILOT as usize..];
+        let (_, payload, _) = decode_block_after_pilot(&mut rest);
+        assert_eq!(payload[0], 3);
+        assert_eq!(&payload[1..5], &[0x01, 0x08, 0x3F, 0x08]);
+        assert_eq!(&payload[5..21], b"GAME            ");
     }
 }

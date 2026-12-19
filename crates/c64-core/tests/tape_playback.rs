@@ -1,9 +1,8 @@
 use c64_core::roms::Roms;
 use c64_core::system::System;
-use c64_core::tape::{Tape, PAL_CPU_HZ};
+use c64_core::tape::Tape;
 
 fn dummy_roms() -> Roms {
-    let _ = PAL_CPU_HZ;
     Roms {
         kernal: Box::new([0u8; 8192]),
         basic: Box::new([0u8; 8192]),
