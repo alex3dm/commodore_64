@@ -16,15 +16,34 @@ pub(super) struct Window {
     pub(super) xscroll: u16,
 }
 
-/// Заливает строку цветом бордюра.
+/// Заливает строку цветом бордюра (для тестового рендера целой строки).
+#[cfg(test)]
 pub(super) fn paint(vic: &mut Vic, y: u16) {
+    paint_slice(vic, y, 0, FB_WIDTH as u16);
+}
+
+fn paint_slice(vic: &mut Vic, y: u16, x_start: u16, width: u16) {
     if y >= FB_HEIGHT as u16 {
         return;
     }
     let border = (vic.regs[0x20] & 0x0F) as usize;
-    for x in 0..FB_WIDTH {
-        vic.framebuffer.set(x, y as usize, PALETTE[border]);
+    let x_end = (x_start + width).min(FB_WIDTH as u16);
+    for x in x_start..x_end {
+        vic.framebuffer.set(x as usize, y as usize, PALETTE[border]);
     }
+}
+
+/// Рисует 8 пикселей бордюра, приходящиеся на такт `cycle`.
+///
+/// Кадр обрезан по горизонтали так, что x=0 соответствует такту 11,
+/// а x=376..383 — такту 58. Поэтому запись в `$D020` внутри строки
+/// влияет только на ещё не нарисованные куски текущей строки.
+pub(super) fn paint_cycle(vic: &mut Vic, y: u16, cycle: u8) {
+    if !(11..=58).contains(&cycle) {
+        return;
+    }
+    let x_start = (cycle - 11) as u16 * 8;
+    paint_slice(vic, y, x_start, 8);
 }
 
 /// Геометрия окна, зафиксированная в начале растровой строки.

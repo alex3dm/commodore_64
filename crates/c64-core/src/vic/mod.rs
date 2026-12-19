@@ -173,8 +173,6 @@ impl Vic {
 
     pub fn tick(&mut self, bus: &mut VicBus) {
         if self.cycle == 0 {
-            let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
-            border::paint(self, fb_y);
             self.line_foreground.fill(false);
             self.line_geometry = border::geometry(self);
             if self.badline {
@@ -182,8 +180,20 @@ impl Vic {
             }
         }
 
-        if (15..=54).contains(&self.cycle) && self.line_geometry.is_some() {
-            render::render_chunk(self, self.raster, self.cycle - 15, bus);
+        let fb_y = self.raster.saturating_sub(border::RASTER_CROP_TOP);
+        let screen_chunk = self.line_geometry.and_then(|geometry| {
+            let start_cycle = 11 + (geometry.left / 8) as u8;
+            let chunks = (geometry.width / 8) as u8;
+            let cycle = self.cycle;
+            if cycle >= start_cycle && cycle < start_cycle + chunks {
+                Some(cycle - start_cycle)
+            } else {
+                None
+            }
+        });
+        match screen_chunk {
+            Some(chunk) => render::render_chunk(self, self.raster, chunk, bus),
+            None => border::paint_cycle(self, fb_y, self.cycle),
         }
         if self.cycle == 54 && self.line_geometry.is_some() {
             let foreground = self.line_foreground;
@@ -420,6 +430,44 @@ mod tests {
 
         assert_eq!(vic.framebuffer().get(32, 51), 0x00FF_FFFF);
         assert_eq!(vic.framebuffer().get(0, 51), 0x0000_0000);
+    }
+
+    #[test]
+    fn border_color_changes_are_drawn_per_cycle() {
+        let ram = [0u8; 65536];
+        let color_ram = [0u8; 1024];
+        let chargen = [0u8; 4096];
+
+        let mut vic = Vic::new();
+        vic.write_register(0xD011, 0x1B);
+        vic.write_register(0xD016, 0x08);
+        vic.write_register(0xD018, 0x15);
+        vic.write_register(0xD020, 0x00);
+        vic.write_register(0xD021, 0x00);
+        vic.raster = 51;
+        let mut bus = bus(&ram, &color_ram, &chargen);
+
+        // Запись $D020 на такте 6 должна попасть в левый бордюр этой же
+        // строки (такты 11..14), а не только со следующей строки.
+        for _ in 0..6 {
+            vic.tick(&mut bus);
+        }
+        vic.write_register(0xD020, 0x01);
+        for _ in 0..6 {
+            vic.tick(&mut bus);
+        }
+        // Запись в середине левого бордюра красит только оставшиеся пиксели.
+        vic.write_register(0xD020, 0x02);
+        for _ in 0..51 {
+            vic.tick(&mut bus);
+        }
+
+        assert_eq!(vic.framebuffer().get(0, 35), PALETTE[1]);
+        assert_eq!(vic.framebuffer().get(7, 35), PALETTE[1]);
+        assert_eq!(vic.framebuffer().get(8, 35), PALETTE[2]);
+        assert_eq!(vic.framebuffer().get(31, 35), PALETTE[2]);
+        assert_eq!(vic.framebuffer().get(352, 35), PALETTE[2]);
+        assert_eq!(vic.framebuffer().get(383, 35), PALETTE[2]);
     }
 
     #[test]
