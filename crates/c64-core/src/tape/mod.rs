@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod t64;
 mod tap;
 mod wav;
 
@@ -79,6 +80,14 @@ impl Tape {
         }
         if bytes.starts_with(b"RIFF") {
             return Err(TapeError::InvalidWav("нет сигнатуры WAVE".into()));
+        }
+        let prefix = &bytes[..bytes.len().min(32)];
+        if bytes.starts_with(b"C64")
+            && prefix
+                .windows(4)
+                .any(|window| window.eq_ignore_ascii_case(b"tape"))
+        {
+            return t64::decode(bytes);
         }
         Err(TapeError::UnknownFormat)
     }
