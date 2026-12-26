@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#070b1c"/>
+      <stop offset="0.6" stop-color="#111a3a"/>
+      <stop offset="1" stop-color="#1c2750"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#6c7dff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#6c7dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8dcc3"/>
+      <stop offset="0.55" stop-color="#d3c4a6"/>
+      <stop offset="1" stop-color="#b3a284"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a4135"/>
+      <stop offset="1" stop-color="#2c261f"/>
+    </linearGradient>
+    <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect width="4" height="2" fill="#000000" fill-opacity="0.18"/>
+    </pattern>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <clipPath id="screenClip">
+      <rect x="814" y="128" width="388" height="250" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <!-- background -->
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <g opacity="0.12" stroke="#8fa2ff" stroke-width="1">
+    <path d="M0 80 H1280 M0 160 H1280 M0 240 H1280 M0 320 H1280 M0 400 H1280 M0 480 H1280 M0 560 H1280"/>
+    <path d="M80 0 V640 M160 0 V640 M240 0 V640 M320 0 V640 M400 0 V640 M480 0 V640 M560 0 V640 M640 0 V640 M720 0 V640 M800 0 V640 M880 0 V640 M960 0 V640 M1040 0 V640 M1120 0 V640 M1200 0 V640"/>
+  </g>
+  <ellipse cx="1000" cy="290" rx="300" ry="250" fill="url(#glow)"/>
+
+  <!-- top strip -->
+  <rect x="0" y="0" width="1280" height="10" fill="#7869bf"/>
+  <rect x="0" y="630" width="1280" height="10" fill="#7869bf"/>
+
+  <!-- left text block -->
+  <g font-family="Menlo, Monaco, 'Courier New', monospace">
+    <rect x="70" y="96" width="88" height="34" rx="17" fill="#f74c00"/>
+    <text x="114" y="119" font-size="17" font-weight="700" fill="#ffffff" text-anchor="middle" letter-spacing="2">RUST</text>
+    <text x="172" y="119" font-size="17" font-weight="700" fill="#9fb0ff" letter-spacing="2">M8 · 10 CLASSIC GAMES PASSING</text>
+
+    <text x="66" y="238" font-size="78" font-weight="700" fill="#ffffff" letter-spacing="-2">Commodore 64</text>
+    <text x="66" y="318" font-size="62" font-weight="700" fill="#f7b32b" letter-spacing="-1">Emulator <tspan fill="#ffffff">in</tspan> <tspan fill="#f74c00">Rust</tspan></text>
+
+    <rect x="70" y="360" width="560" height="2" fill="#5869b8" opacity="0.8"/>
+
+    <text x="70" y="406" font-size="25" font-weight="700" fill="#b8c4ff" letter-spacing="1">6510 · VIC-II · SID · CIA · 1541</text>
+    <text x="70" y="448" font-size="19" fill="#8e9bc9">D64 disks · CRT cartridges · TAP/T64/WAV tape</text>
+
+    <text x="70" y="566" font-size="20" fill="#dfe5ff">github.com/alex3dm/commodore_64</text>
+    <text x="1210" y="566" font-size="18" fill="#8e9bc9" text-anchor="end">MIT License</text>
+  </g>
+
+  <!-- monitor -->
+  <g>
+    <!-- shadow -->
+    <ellipse cx="1008" cy="512" rx="190" ry="26" fill="#000000" opacity="0.45" filter="url(#soft)"/>
+
+    <!-- stand -->
+    <path d="M946 430 H1070 L1094 496 H922 Z" fill="#b3a284"/>
+    <rect x="886" y="494" width="244" height="24" rx="10" fill="#c9ba9c"/>
+    <rect x="886" y="494" width="244" height="8" rx="4" fill="#e8dcc3" opacity="0.7"/>
+
+    <!-- case -->
+    <rect x="762" y="84" width="492" height="364" rx="34" fill="url(#case)" stroke="#8d7c60" stroke-width="3"/>
+    <rect x="762" y="84" width="492" height="364" rx="34" fill="none" stroke="#fff5df" stroke-width="2" opacity="0.55"/>
+
+    <!-- bezel -->
+    <rect x="796" y="110" width="424" height="286" rx="26" fill="url(#bezel)"/>
+    <rect x="800" y="114" width="416" height="278" rx="23" fill="none" stroke="#6b5d4b" stroke-width="2"/>
+
+    <!-- screen glow -->
+    <rect x="810" y="124" width="396" height="258" rx="20" fill="#7869bf" opacity="0.55" filter="url(#soft)"/>
+
+    <!-- screen -->
+    <rect x="814" y="128" width="388" height="250" rx="18" fill="#7869bf"/>
+    <rect x="826" y="140" width="364" height="226" rx="8" fill="#40318d"/>
+    <g clip-path="url(#screenClip)">
+      <g font-family="Menlo, Monaco, 'Courier New', monospace" font-size="13.5" fill="#a5b2ff" letter-spacing="0.5">
+        <text x="980" y="188" text-anchor="middle">**** COMMODORE 64 BASIC V2 ****</text>
+        <text x="842" y="224">64K RAM SYSTEM  38911 BASIC BYTES FREE</text>
+        <text x="842" y="278">READY.</text>
+        <rect x="842" y="288" width="9" height="14" fill="#a5b2ff">
+          <animate attributeName="opacity" values="1;1;0;0" dur="1.2s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+      <rect x="814" y="128" width="388" height="250" fill="url(#scan)" opacity="0.55"/>
+      <rect x="814" y="128" width="388" height="250" fill="none" stroke="#000000" stroke-opacity="0.35" stroke-width="10" rx="18"/>
+    </g>
+
+    <!-- power LED -->
+    <circle cx="988" cy="416" r="5" fill="#7dff9a"/>
+    <circle cx="988" cy="416" r="10" fill="#7dff9a" opacity="0.35"/>
+    <text x="1008" y="421" font-family="Menlo, monospace" font-size="12" fill="#5c5140" letter-spacing="1">POWER</text>
+
+    <!-- vent lines -->
+    <g stroke="#8d7c60" stroke-width="2" opacity="0.55">
+      <path d="M800 432 H900 M800 438 H900 M800 444 H900"/>
+    </g>
+  </g>
+</svg>
