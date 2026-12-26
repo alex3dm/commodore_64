@@ -1,5 +1,8 @@
 # Commodore 64 Emulator in Rust
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Rust 2021](https://img.shields.io/badge/rust-2021-orange.svg)](https://www.rust-lang.org)
+
 **English** | [Русский](#russian)
 
 A complete Commodore 64 emulator written from scratch in Rust: 6510 CPU,

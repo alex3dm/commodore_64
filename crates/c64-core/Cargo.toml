@@ -3,6 +3,9 @@ name = "c64-core"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Ядро эмулятора Commodore 64"
+description = "Commodore 64 emulator core written from scratch in Rust: 6510, VIC-II, SID, CIA, 1541, tape"
+repository = "https://github.com/alex3dm/commodore_64"
+keywords = ["commodore-64", "c64", "emulator", "6502", "6510"]
+categories = ["emulators"]
 
 [dependencies]
